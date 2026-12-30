@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.12
+- After Effects e Figma: anexe PSDs. A IA recebe a imagem final do PSD e a lista de camadas (grupos, textos com o conteúdo, smart objects, ajustes, camadas ocultas, opacidade e modo de mesclagem), sem precisar do Photoshop. No After Effects, ela também pode importar o PSD como composição com as camadas.
+- After Effects e Figma: anexe pastas inteiras (botão de pasta, arrastar a pasta para o painel do After Effects ou Ctrl+V de uma pasta copiada). O Soma lista tudo o que tem dentro, com as subpastas, e lê até 12 arquivos (imagens, PSDs, PDFs e documentos); vídeos e áudios aparecem só na lista.
+- After Effects: o agente continua funcionando depois de abrir outro projeto. O painel recarrega a ponte com o After Effects quando ela some, o desfazer do Soma não trava no projeto antigo e a IA é avisada de que o projeto mudou.
+- Blender, Cinema 4D, Figma e Cavalry no Windows: o botão de login abre a janela do Claude, do ChatGPT ou do Antigravity em vez do erro "O Windows não pode encontrar Claude login".
+
 ## 1.7.11
 - Remover anexos: cada anexo tem seu próprio × para tirar só ele da mensagem, no Blender, no Cinema 4D, no Figma e no Cavalry (o painel Adobe já tinha).
 

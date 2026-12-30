@@ -84,7 +84,8 @@
       <textarea id="prompt" placeholder="Message Soma Agente" rows="2"></textarea>
       <div class="actions">
         <button class="ghost" id="attach" title="Attach files">+ File</button>
-        <input type="file" id="file" accept=".png,.jpg,.jpeg,.gif,.webp,.mp4,.mov,.m4v,.webm,.mkv,.avi,.wmv,.mts,.mpg,.mpeg,.mp3,.wav,.m4a,.aac,.flac,.ogg,.oga,.opus,.wma,.pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.html,.htm,.srt,.vtt,.js,.jsx,.ts,.py,.css,.yaml,.yml,.ini,.log" multiple hidden />
+        <button class="ghost" id="attachFolder" title="Attach a folder">+ Folder</button>
+        <input type="file" id="file" accept=".png,.jpg,.jpeg,.gif,.webp,.psd,.psb,.mp4,.mov,.m4v,.webm,.mkv,.avi,.wmv,.mts,.mpg,.mpeg,.mp3,.wav,.m4a,.aac,.flac,.ogg,.oga,.opus,.wma,.pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.html,.htm,.srt,.vtt,.js,.jsx,.ts,.py,.css,.yaml,.yml,.ini,.log" multiple hidden />
         <div class="spacer"></div>
         <button class="send" id="send" title="Send">↑</button>
       </div>
@@ -135,6 +136,10 @@
     el("prompt").placeholder = L("Message Soma Agente", "Mensagem para o Soma Agente");
     el("attach").title = L("Attach images, videos, audio, PDFs or documents", "Anexar imagens, vídeos, áudios, PDFs ou documentos");
     el("attach").textContent = L("+ File", "+ Arquivo");
+    el("attach").title = L("Attach images, Photoshop files, videos, audio, PDFs or documents", "Anexar imagens, PSDs, vídeos, áudios, PDFs ou documentos");
+    el("attachFolder").textContent = L("+ Folder", "+ Pasta");
+    el("attachFolder").title = L("Attach a whole folder: Soma lists everything inside and reads its images, PSDs and documents",
+                                 "Anexar uma pasta inteira: o Soma lista tudo que tem dentro e lê as imagens, os PSDs e os documentos");
     el("send").title = L("Send", "Enviar");
   }
 
@@ -247,6 +252,9 @@
   el("language").onchange = function () { post("/language", { language: el("language").value }); };
   el("connect").onclick = function () { post("/login"); };
   el("attach").onclick = function () { el("file").click(); };
+  el("attachFolder").onclick = function () {
+    post("/pick-folder").then(function (r) { (r.paths || []).forEach(function (p) { if (paths.indexOf(p) < 0) { paths.push(p); } }); showAttached(); });
+  };
   // One chip per attachment; its × takes it out of the message.
   function showAttached() {
     var box = el("attached");
@@ -266,7 +274,7 @@
       box.appendChild(item);
     }
     images.forEach(function (image) { chip(image.name, function () { images.splice(images.indexOf(image), 1); }); });
-    paths.forEach(function (p) { chip(p.split(/[\\/]/).pop(), function () { paths.splice(paths.indexOf(p), 1); }); });
+    paths.forEach(function (p) { chip(p.replace(/[\\/]+$/, "").split(/[\\/]/).pop(), function () { paths.splice(paths.indexOf(p), 1); }); });
   }
   function addFiles(files) {
     Array.prototype.forEach.call(files, function (file) {

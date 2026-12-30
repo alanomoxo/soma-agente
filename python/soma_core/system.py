@@ -361,8 +361,9 @@ def has_antigravity_app():
 def open_login_window(binary, args, title):
     """Runs `<binary> <args>` in a visible terminal so the user can sign in."""
     if WINDOWS:
-        command = 'start "%s" "%s" %s' % (title, binary, " ".join(args))
-        subprocess.Popen(["cmd.exe", "/d", "/c", command], creationflags=subprocess.CREATE_NEW_CONSOLE)
+        # Not `cmd /c start "title" ...`: Popen escapes the inner quotes and `start`
+        # then looks for a program named after the title.
+        subprocess.Popen([binary] + list(args), creationflags=subprocess.CREATE_NEW_CONSOLE)
     else:
         script = os.path.join(data_directory(), title.lower().replace(" ", "-") + ".command")
         quoted = "'" + binary.replace("'", "'\\''") + "'"

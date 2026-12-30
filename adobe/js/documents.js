@@ -11,6 +11,44 @@
   // the AIs that cannot read PDF files (Claude reads them whole).
 
   var OFFICE = /\.(docx|pptx|xlsx|odt|odp|ods)$/i;
+  var SKIP_DIRS = [".git", "node_modules", "__pycache__", "__MACOSX", ".svn", ".idea", ".vscode", "$RECYCLE.BIN"];
+
+  function humanSize(count) {
+    var units = ["bytes", "KB", "MB", "GB"], unit = 0;
+    while (count >= 1024 && unit < units.length - 1) { count /= 1024; unit += 1; }
+    return unit ? count.toFixed(1) + " " + units[unit] : count + " bytes";
+  }
+
+  // A folder's contents: { lines (indented listing), files (full paths, in listing order),
+  // totalFiles, totalFolders }. Hidden files, .git, node_modules and the like are skipped.
+  function folderEntries(n, root, listLimit) {
+    var lines = [], files = [], totals = { files: 0, folders: 0 };
+    listLimit = listLimit || 400;
+    (function walk(folder, depth) {
+      var names;
+      try { names = n.fs.readdirSync(folder); } catch (error) { lines.push(new Array(depth + 1).join("  ") + "(cannot open: " + error.message + ")"); return; }
+      var entries = names.filter(function (name) {
+        return name.charAt(0) !== "." && SKIP_DIRS.indexOf(name) < 0 && !/^(thumbs\.db|desktop\.ini)$/i.test(name);
+      }).map(function (name) {
+        var full = n.path.join(folder, name), stat = null;
+        try { stat = n.fs.statSync(full); } catch (error) { stat = null; }
+        return { name: name, full: full, stat: stat, dir: Boolean(stat && stat.isDirectory()) };
+      }).sort(function (a, b) { return a.dir === b.dir ? a.name.toLowerCase().localeCompare(b.name.toLowerCase()) : (a.dir ? -1 : 1); });
+      entries.forEach(function (entry) {
+        var indent = new Array(depth + 1).join("  ");
+        if (entry.dir) {
+          totals.folders += 1;
+          if (lines.length < listLimit) { lines.push(indent + entry.name + "/"); }
+          if (depth < 8) { walk(entry.full, depth + 1); }
+          return;
+        }
+        totals.files += 1;
+        files.push(entry.full);
+        if (lines.length < listLimit) { lines.push(indent + entry.name + " (" + (entry.stat ? humanSize(entry.stat.size) : "?") + ")"); }
+      });
+    }(root, 0));
+    return { lines: lines, files: files, totalFiles: totals.files, totalFolders: totals.folders, truncated: lines.length >= listLimit };
+  }
 
   function entities(text) {
     return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'")
@@ -250,5 +288,5 @@
     return text;
   }
 
-  return { isOffice: function (file) { return OFFICE.test(file); }, documentText: documentText, pdfText: pdfText };
+  return { folderEntries: folderEntries, isOffice: function (file) { return OFFICE.test(file); }, documentText: documentText, pdfText: pdfText };
 }));

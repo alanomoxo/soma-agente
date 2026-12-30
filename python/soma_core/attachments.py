@@ -1,5 +1,5 @@
 """Attachments for the Python hosts (Blender, Cinema 4D and the Soma Hub for Figma
-and Cavalry): images, videos, audio, PDFs and documents.
+and Cavalry): images, videos, audio, PDFs, documents, Photoshop files and whole folders.
 
 Mirrors the Adobe panel (adobe/js/media.js and documents.js) and shares its tools
 in the Soma data folder: FFmpeg (bin/), whisper.cpp (bin/whisper) and the
@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-from . import system
+from . import psd, system
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".wmv", ".mts", ".mpg", ".mpeg"}
@@ -33,7 +33,13 @@ AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", "
 TEXT_EXT = {".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".srt", ".vtt", ".js", ".jsx",
             ".ts", ".py", ".css", ".yaml", ".yml", ".ini", ".log", ".rtf"}
 OFFICE_EXT = {".docx", ".pptx", ".xlsx", ".odt", ".odp", ".ods"}
-SUPPORTED = set(IMAGE_TYPES) | VIDEO_EXT | AUDIO_EXT | TEXT_EXT | OFFICE_EXT | {".pdf"}
+PSD_EXT = {".psd", ".psb"}
+SUPPORTED = set(IMAGE_TYPES) | VIDEO_EXT | AUDIO_EXT | TEXT_EXT | OFFICE_EXT | PSD_EXT | {".pdf"}
+# A folder lists everything inside and reads up to this many files (images, PSDs, PDFs, documents).
+FOLDER_READ_FILES = 12
+FOLDER_LIST_ENTRIES = 400
+FOLDER_TEXT = 15000
+SKIP_DIRS = {".git", "node_modules", "__pycache__", "__MACOSX", ".svn", ".idea", ".vscode", "$RECYCLE.BIN"}
 MAX_TEXT = 60000
 MAX_IMAGE_BYTES = 4800000
 MAX_PDF_BYTES = 20000000
@@ -43,7 +49,11 @@ MODELS = ("ggml-small.bin", "ggml-large-v3-turbo-q5_0.bin", "ggml-base.bin")
 
 
 def kind(path):
+    if os.path.isdir(path):
+        return "folder"
     ext = os.path.splitext(path)[1].lower()
+    if ext in PSD_EXT:
+        return "psd"
     if ext in IMAGE_TYPES:
         return "image"
     if ext in VIDEO_EXT:
@@ -165,7 +175,29 @@ def clipboard_files():
             args += ["-e", line]
         out = _run(args, 20, env)
     paths = [line.strip() for line in out.stdout.decode("utf-8", "replace").splitlines()]
-    return [p for p in paths if p and os.path.isfile(p) and kind(p)]
+    return [p for p in paths if p and os.path.exists(p) and kind(p)]
+
+
+PICK_FOLDER_WINDOWS = """
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }
+$owner.Show(); $owner.Activate()
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{ Description = $env:SOMA_PICK_TITLE; ShowNewFolderButton = $false }
+if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.SelectedPath }
+$owner.Close()
+"""
+
+
+def pick_folder(title="Choose a folder for Soma Agente"):
+    """Opens the system's folder chooser in front of everything; the chosen path, or ""."""
+    if system.WINDOWS:
+        out = _run(["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", PICK_FOLDER_WINDOWS], 3600, dict(os.environ, SOMA_PICK_TITLE=title))
+    else:
+        script = 'tell application "System Events" to activate\nreturn POSIX path of (choose folder with prompt "%s")' % title.replace('"', "'")
+        out = _run(["osascript", "-e", script], 3600)
+    chosen = out.stdout.decode("utf-8", "replace").strip()
+    return chosen if chosen and os.path.isdir(chosen) else ""
 
 
 # ------------------------------------------------------------------ video and audio
@@ -510,31 +542,120 @@ def pdf_text(path, limit=MAX_TEXT):
     return re.sub(r"[^\S\n]+", " ", "\n".join(out)).strip()[:limit]
 
 
+# ------------------------------------------------------------------ Photoshop files
+def _psd_parts(path, heading):
+    info = psd.read(path)
+    size = "%d×%d px, %s, %d-bit%s" % (info["width"], info["height"], info["mode"], info["depth"], ", large document format (PSB)" if info["psb"] else "")
+    text = "%s (%s, %d layers)." % (heading, size, info["layers"])
+    text += ("\nLayers, top to bottom (groups indented):\n" + info["tree"]) if info["tree"] else "\nIt has no separate layers (a flat image)."
+    image = None
+    if info["png"]:
+        image = (info["png"], "image/png", "The flattened image (what the PSD looks like) follows.")
+    elif info["thumbnail"]:
+        image = (info["thumbnail"], "image/jpeg", "Only Photoshop's small thumbnail of the image follows (the file was saved without \u201cMaximize compatibility\u201d, or in 32-bit).")
+    if not image:
+        return [{"type": "text", "text": text + "\nNo picture of it could be read."}]
+    out = os.path.join(system.data_directory(), "attachments", "%d-%s-psd.%s" % (int(time.time() * 1000), os.getpid(), "png" if image[1] == "image/png" else "jpg"))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "wb") as handle:
+        handle.write(image[0])
+    return [{"type": "text", "text": text + "\n" + image[2]}, {"type": "image", "path": out, "media_type": image[1]}]
+
+
+# ------------------------------------------------------------------ folders
+def _size(count):
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if count < 1024 or unit == "GB":
+            return ("%d %s" if unit == "bytes" else "%.1f %s") % (count, unit)
+        count /= 1024.0
+
+
+def _folder_entries(root):
+    """(listing lines, files in reading order, total files, total folders)."""
+    lines, files, counts = [], [], [0, 0]
+
+    def walk(folder, depth):
+        try:
+            names = sorted(os.listdir(folder), key=lambda n: (not os.path.isdir(os.path.join(folder, n)), n.lower()))
+        except OSError as error:
+            lines.append("%s(cannot open: %s)" % ("  " * depth, error.strerror or error))
+            return
+        for name in names:
+            full = os.path.join(folder, name)
+            if name.startswith(".") or name in SKIP_DIRS or name.lower() in ("thumbs.db", "desktop.ini"):
+                continue
+            if os.path.isdir(full):
+                counts[1] += 1
+                if len(lines) < FOLDER_LIST_ENTRIES:
+                    lines.append("%s%s/" % ("  " * depth, name))
+                if depth < 8:
+                    walk(full, depth + 1)
+                continue
+            counts[0] += 1
+            files.append(full)
+            if len(lines) < FOLDER_LIST_ENTRIES:
+                try:
+                    size = _size(os.path.getsize(full))
+                except OSError:
+                    size = "?"
+                lines.append("%s%s (%s)" % ("  " * depth, name, size))
+
+    walk(root, 0)
+    return lines, files, counts[0], counts[1]
+
+
+def _folder_parts(path, heading, status):
+    lines, files, total_files, total_folders = _folder_entries(path)
+    listing = "\n".join(lines) or "(empty)"
+    if len(lines) >= FOLDER_LIST_ENTRIES:
+        listing += "\n… (listing stops at %d entries)" % FOLDER_LIST_ENTRIES
+    readable = [f for f in files if kind(f) in ("image", "psd", "pdf", "document")]
+    chosen = readable[:FOLDER_READ_FILES]
+    parts = [{"type": "text", "text": "%s: a folder with %d files and %d subfolders.\nContents:\n%s\n%s" % (
+        heading, total_files, total_folders, listing,
+        ("The contents of %d of its files follow%s. Videos and audio are only listed; attach one on its own to watch or hear it."
+         % (len(chosen), " (the first %d readable ones)" % FOLDER_READ_FILES if len(readable) > FOLDER_READ_FILES else ""))
+        if chosen else "None of its files can be read as text or images (videos and audio are only listed).")}]
+    for index, file in enumerate(chosen, 1):
+        relative = os.path.relpath(file, path)
+        parts += _file_parts(file, "File %d/%d of the folder: \u201c%s\u201d (file: %s)" % (index, len(chosen), relative, file), status, FOLDER_TEXT)
+    return parts
+
+
 # ------------------------------------------------------------------ all together
+def _file_parts(path, heading, status, text_limit=MAX_TEXT):
+    what = kind(path)
+    try:
+        if what == "folder":
+            return _folder_parts(path, heading, status)
+        if what == "psd":
+            return _psd_parts(path, heading)
+        if what == "image":
+            return _image_parts(path, heading)
+        if what in ("video", "audio"):
+            return _media_parts(path, heading, what == "video", status)
+        if what == "pdf":
+            text = pdf_text(path, text_limit)
+            return [{"type": "text", "text": heading + "."},
+                    {"type": "pdf", "path": path, "size": os.path.getsize(path),
+                     "text": text or "(No text could be extracted: the PDF is probably scanned images.)"}]
+        if what == "document":
+            text = document_text(path).strip()
+            cut = len(text) > text_limit
+            return [{"type": "text", "text": "%s%s:\n%s" % (heading, " (first %d characters)" % text_limit if cut else "", text[:text_limit] or "(empty)")}]
+        return [{"type": "text", "text": heading + ". This file type cannot be read; only its name and path are known."}]
+    except Exception as error:  # noqa: BLE001 - one bad file should not stop the message
+        return [{"type": "text", "text": "%s. It could not be read: %s" % (heading, error)}]
+
+
 def prepare(paths, status=None):
     """Parts for every attachment, in order. status(step) is called before slow steps ("ffmpeg")."""
     parts = []
     for number, path in enumerate(paths, 1):
-        name = os.path.basename(path)
+        name = os.path.basename(path.rstrip("\\/")) or path
         what = kind(path)
-        heading = "Attachment %d: %s \u201c%s\u201d (file: %s)" % (number, {"image": "image", "video": "video", "audio": "audio file",
-                                                                           "pdf": "PDF document", "document": "document"}.get(what, "file"), name, path)
-        try:
-            if what == "image":
-                parts += _image_parts(path, heading)
-            elif what in ("video", "audio"):
-                parts += _media_parts(path, heading, what == "video", status)
-            elif what == "pdf":
-                text = pdf_text(path)
-                parts.append({"type": "text", "text": heading + "."})
-                parts.append({"type": "pdf", "path": path, "size": os.path.getsize(path),
-                              "text": text or "(No text could be extracted: the PDF is probably scanned images.)"})
-            elif what == "document":
-                text = document_text(path).strip()
-                cut = len(text) > MAX_TEXT
-                parts.append({"type": "text", "text": "%s%s:\n%s" % (heading, " (first %d characters)" % MAX_TEXT if cut else "", text[:MAX_TEXT] or "(empty)")})
-            else:
-                parts.append({"type": "text", "text": heading + ". This file type cannot be read; only its name and path are known."})
-        except Exception as error:  # noqa: BLE001 - one bad file should not stop the message
-            parts.append({"type": "text", "text": "%s. It could not be read: %s" % (heading, error)})
+        heading = "Attachment %d: %s \u201c%s\u201d (%s: %s)" % (number, {"image": "image", "video": "video", "audio": "audio file", "pdf": "PDF document",
+                                                                        "document": "document", "psd": "Photoshop file", "folder": "folder"}.get(what, "file"),
+                                                                 name, "folder" if what == "folder" else "file", path)
+        parts += _file_parts(path, heading, status)
     return parts

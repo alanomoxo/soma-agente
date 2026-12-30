@@ -122,7 +122,10 @@
               <button id="attachButton" class="icon-button" type="button" title="Attach images, videos, audio, or documents" aria-label="Attach files">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
               </button>
-              <input id="imageInput" type="file" accept="image/*,video/*,audio/*,.pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.json,.csv,.tsv,.srt,.vtt,.xml,.html,.htm,.css,.jsx,.js,.ts,.py" multiple hidden />
+              <button id="attachFolderButton" class="icon-button" type="button" title="Attach a folder: Soma lists everything inside and reads its images, PSDs, and documents" aria-label="Attach a folder">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>
+              </button>
+              <input id="imageInput" type="file" accept="image/*,.psd,.psb,video/*,audio/*,.pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.json,.csv,.tsv,.srt,.vtt,.xml,.html,.htm,.css,.jsx,.js,.ts,.py" multiple hidden />
               <button id="referencesButton" class="icon-button" type="button" title="Saved references" aria-label="Saved references" aria-haspopup="true" aria-expanded="false">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1Z" /></svg>
               </button>
@@ -317,6 +320,7 @@
     <script src="js/media.js"></script>
     <script src="js/references.js"></script>
     <script src="js/documents.js"></script>
+    <script src="js/psd.js"></script>
     <script src="js/eases.js"></script>
     <script src="js/extensions.js"></script>
     <script src="js/hosts.js"></script>

@@ -4,6 +4,21 @@ var AEAgent = AEAgent || {};
 AEAgent.host = "aftereffects";
 AEAgent._undoRecords = AEAgent._undoRecords || [];
 
+// A Project object from a closed project is invalid: touching it can throw.
+AEAgent._isCurrentProject = function (project) {
+    try { return !!project && project === app.project; } catch (error) { return false; }
+};
+
+// Which project is open, so the panel can tell the AI when the user switches.
+AEAgent._projectIdentity = function () {
+    try {
+        var file = app.project.file;
+        return file ? file.fsName : "untitled:" + (app.project.numItems || 0);
+    } catch (error) {
+        return "";
+    }
+};
+
 AEAgent._revision = function () {
     try { return typeof app.project.revision === "number" ? app.project.revision : null; } catch (error) { return null; }
 };
@@ -795,7 +810,7 @@ AEAgent.preview_frames = function (args) {
 AEAgent.undo_last_action = function () {
     var records = AEAgent._undoRecords;
     var last = records.length ? records[records.length - 1] : null;
-    if (!last || last.project !== app.project || last.revision !== AEAgent._revision()) {
+    if (!last || !AEAgent._isCurrentProject(last.project) || last.revision !== AEAgent._revision()) {
         AEAgent._undoRecords = [];
         throw new Error("The project changed outside the agent, or there is no verified agent Undo step. Use After Effects Undo history to choose the action to revert.");
     }
@@ -1402,7 +1417,7 @@ AEAgent.invoke = function (encodedPayload) {
         }
         if (mutating[payload.tool]) {
             var last = AEAgent._undoRecords.length ? AEAgent._undoRecords[AEAgent._undoRecords.length - 1] : null;
-            if (last && (last.project !== beforeProject || last.revision !== beforeRevision)) { AEAgent._undoRecords = []; }
+            if (last && (!AEAgent._isCurrentProject(last.project) || last.revision !== beforeRevision)) { AEAgent._undoRecords = []; }
             // Named after the step's summary so Edit > Undo says what it reverts.
             var summary = payload.args && payload.args.summary ? String(payload.args.summary) : payload.tool.replace(/_/g, " ");
             app.beginUndoGroup("Soma: " + (summary.length > 60 ? summary.substring(0, 57) + "..." : summary));
@@ -1410,7 +1425,7 @@ AEAgent.invoke = function (encodedPayload) {
         }
         var data = AEAgent[payload.tool](payload.args || {});
         if (undoOpen) { app.endUndoGroup(); undoOpen = false; }
-        var undoable = !!mutating[payload.tool] && beforeRevision !== null && beforeProject === app.project && AEAgent._revision() !== beforeRevision;
+        var undoable = !!mutating[payload.tool] && beforeRevision !== null && AEAgent._isCurrentProject(beforeProject) && AEAgent._revision() !== beforeRevision;
         if (undoable) { AEAgent._undoRecords.push({ project: app.project, revision: AEAgent._revision() }); }
         return AEAgent._result(true, data, null, undoable);
     } catch (error) {
@@ -1418,7 +1433,7 @@ AEAgent.invoke = function (encodedPayload) {
             try {
                 app.endUndoGroup();
                 undoOpen = false;
-                if (beforeRevision !== null && beforeProject === app.project && AEAgent._revision() !== beforeRevision) {
+                if (beforeRevision !== null && AEAgent._isCurrentProject(beforeProject) && AEAgent._revision() !== beforeRevision) {
                     app.executeCommand(16);
                     if (AEAgent._undoRecords.length) { AEAgent._undoRecords[AEAgent._undoRecords.length - 1].revision = AEAgent._revision(); }
                 }

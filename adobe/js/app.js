@@ -48,6 +48,7 @@
     conversation: document.getElementById("conversation"),
     promptInput: document.getElementById("promptInput"),
     attachButton: document.getElementById("attachButton"),
+    attachFolderButton: document.getElementById("attachFolderButton"),
     imageInput: document.getElementById("imageInput"),
     micButton: document.getElementById("micButton"),
     recordingTimer: document.getElementById("recordingTimer"),
@@ -428,22 +429,38 @@
         reject(new Error("The " + HOST.name + " bridge is only available inside the installed panel."));
         return;
       }
-      cep.evalScript(script, function (raw) {
-        if (!raw || raw === "EvalScript error.") {
-          reject(new Error("" + HOST.name + " could not run the requested action."));
-          return;
-        }
-        try {
-          var result = JSON.parse(raw);
-          if (!result.ok) {
-            reject(new Error(result.error || "" + HOST.name + " reported an unknown error."));
-            return;
-          }
-          resolve(withMetadata ? result : result.data);
-        } catch (error) {
-          reject(new Error("Unexpected " + HOST.name + " response: " + raw));
-        }
-      });
+      cep.evalScript(script, function (raw) { evalHostResult(raw, withMetadata, resolve, reject); });
+    });
+  }
+
+  function evalHostResult(raw, withMetadata, resolve, reject) {
+    if (!raw || raw === "EvalScript error.") {
+      reject(new Error("" + HOST.name + " could not run the requested action."));
+      return;
+    }
+    try {
+      var result = JSON.parse(raw);
+      if (!result.ok) {
+        reject(new Error(result.error || "" + HOST.name + " reported an unknown error."));
+        return;
+      }
+      resolve(withMetadata ? result : result.data);
+    } catch (error) {
+      reject(new Error("Unexpected " + HOST.name + " response: " + raw));
+    }
+  }
+
+  // The open project (path, or "untitled:…"), "" when unknown. Lets the panel tell the AI
+  // that the user opened another project since the last message.
+  var lastProjectIdentity = null;
+  function readProjectIdentity() {
+    return new Promise(function (resolve) {
+      if (!cep) { resolve(""); return; }
+      ensureHostScript().then(function () {
+        cep.evalScript('(typeof AEAgent !== "undefined" && typeof AEAgent._projectIdentity === "function") ? AEAgent._projectIdentity() : ""', function (raw) {
+          resolve(!raw || raw === "EvalScript error." ? "" : String(raw));
+        });
+      }, function () { resolve(""); });
     });
   }
 
@@ -457,8 +474,9 @@
     var check = 'typeof AEAgent !== "undefined" && AEAgent.host === "' + HOST.id + '"';
     if (!hostScriptReady) {
       hostScriptReady = new Promise(function (resolve, reject) {
-        cep.evalScript(check, function (raw) {
-          if (raw === "true") { resolve(); return; }
+        // Load the current file once per panel session (and again after a failed call):
+        // After Effects keeps an older Soma bridge in memory after an update.
+        cep.evalScript(check, function () {
           var file = (extensionPath() + "/jsx/hosts/" + HOST.id + ".jsx").replace(/\\/g, "/");
           cep.evalScript('$.evalFile(new File("' + file + '")); "loaded"', function (loaded) {
             cep.evalScript(check, function (again) {
@@ -473,12 +491,29 @@
     return hostScriptReady;
   }
 
+  var BRIDGE_MISSING = "__SOMA_BRIDGE_MISSING__";
+
   function callAfterEffects(tool, args, withMetadata) {
     var payload = encodeURIComponent(JSON.stringify({ tool: tool, args: args || {} }));
     var escaped = payload.replace(/\\/g, "\\\\").replace(/\"/g, '\\"');
-    return ensureHostScript().then(function () {
-      return evalHost('AEAgent.invoke("' + escaped + '")', withMetadata);
-    });
+    var script = '(typeof AEAgent !== "undefined" && AEAgent.host === "' + HOST.id + '" && typeof AEAgent.invoke === "function") ? AEAgent.invoke("' + escaped + '") : "' + BRIDGE_MISSING + '"';
+    function attempt(retry) {
+      return ensureHostScript().then(function () {
+        return new Promise(function (resolve, reject) {
+          cep.evalScript(script, function (raw) {
+            if (retry && (raw === BRIDGE_MISSING || !raw || raw === "EvalScript error.")) {
+              hostScriptReady = null;
+              attempt(false).then(resolve, reject);
+              return;
+            }
+            if (raw === BRIDGE_MISSING) { reject(new Error("The " + HOST.name + " bridge is not loaded. Close and reopen the Soma panel.")); return; }
+            evalHostResult(raw, withMetadata, resolve, reject);
+          });
+        });
+      });
+    }
+    if (!cep) { return evalHost("", withMetadata); }
+    return attempt(true);
   }
 
   // ---------------------------------------------------------------------------
@@ -2188,8 +2223,14 @@
     hideBanner();
     setProgress(sentAttachments.length ? "Reading the attachments" : "Analyzing the request", sentAttachments.length ? "Packaging images, video frames, and transcripts for " + providerLabel() + "." : "Building an inspection and verification plan for the active composition.", "running");
 
-    buildAttachmentBlocks(sentAttachments).then(function (input) {
+    Promise.all([buildAttachmentBlocks(sentAttachments), readProjectIdentity()]).then(function (ready) {
+      var input = ready[0], project = ready[1];
+      var switched = project && lastProjectIdentity && project !== lastProjectIdentity;
+      if (project) { lastProjectIdentity = project; }
       input.push({ type: "text", text: "[Panel mode: Chat only. Perform the requested work directly in " + HOST.name + ". Reusable tool creation is disabled.]" });
+      if (switched && !history) {
+        input.push({ type: "text", text: "<project_changed>\nThe user opened another " + HOST.name + " project since the last message (" + (project.indexOf("untitled:") === 0 ? "an unsaved project" : project) + "). Compositions, layers, and IDs from earlier in this conversation are not in it: inspect the open project again before acting.\n</project_changed>" });
+      }
       if (history) { input.push({ type: "text", text: "<previous_conversation>\nThe conversation so far in this panel (possibly with another AI). Continue from it; the work it describes is already in the document.\n\n" + history + "\n</previous_conversation>" }); }
       if (sentRefs.length) {
         input.push({ type: "text", text: "<referenced_items>\nThe user dragged these from " + HOST.name + " into the message (\"@name\" in the text points to them):\n" +
@@ -2299,6 +2340,7 @@
     audio: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>',
     document: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>',
     image: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
     bookmark: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1Z"/></svg>'
   };
 
@@ -2394,16 +2436,40 @@
       var paths = String(stdout || "").split(/\r?\n/).map(function (line) { return line.trim(); }).filter(function (p) { return p && node.fs.existsSync(p); });
       if (!paths.length) { return; }
       paths.forEach(function (p) {
-        var kind = window.AEReferences.kindForName(p);
-        if (!kind) { showBanner("“" + node.path.basename(p) + "” is not supported. Attach images, videos, audio, PDFs, or documents (Word, PowerPoint, Excel, text)."); return; }
+        var kind = isFolder(p) ? "folder" : window.AEReferences.kindForName(p);
+        if (!kind) { showBanner("“" + node.path.basename(p) + "” is not supported. Attach images, PSDs, videos, audio, PDFs, documents (Word, PowerPoint, Excel, text), or folders."); return; }
         if (attachments.some(function (item) { return item.path === p; })) { return; }
+        if (kind === "folder") { addFolder(p); return; }
         addAttachmentFromPath(p, { kind: kind, temp: p === env.SOMA_PASTE_OUT });
       });
     });
   }
 
+  function isFolder(p) {
+    try { return Boolean(p) && node.fs.statSync(p).isDirectory(); } catch (error) { return false; }
+  }
+
+  // Attach a whole folder: its listing and the contents of the files inside go with the message.
+  function addFolder(folderPath) {
+    if (attachments.some(function (item) { return item.path === folderPath; })) { return null; }
+    var item = addAttachmentFromPath(folderPath, { kind: "folder", name: node.path.basename(folderPath) || folderPath });
+    try {
+      var entries = window.SomaDocuments.folderEntries(node, folderPath, 400);
+      item.badge = entries.totalFiles + " " + L(entries.totalFiles === 1 ? "file" : "files", entries.totalFiles === 1 ? "arquivo" : "arquivos");
+      renderAttachments();
+    } catch (error) { /* the count is only a hint */ }
+    return item;
+  }
+
+  function chooseFolder() {
+    if (!window.cep || !window.cep.fs || !window.cep.fs.showOpenDialogEx) { showBanner(L("Choosing folders works inside the installed panel. You can also drag a folder onto the panel.", "Escolher pastas funciona no painel instalado. Você também pode arrastar uma pasta para o painel.")); return; }
+    var result = window.cep.fs.showOpenDialogEx(false, true, L("Choose a folder: Soma reads what is inside", "Escolha uma pasta: o Soma lê o que tem dentro"), "");
+    ((result && result.data) || []).forEach(function (folderPath) { if (isFolder(folderPath)) { addFolder(folderPath); } });
+  }
+
   function addFile(file) {
     if (!file) { return Promise.resolve(); }
+    if (file.path && node.fs && isFolder(file.path)) { addFolder(file.path); return Promise.resolve(); }
     var kind = window.AEReferences.kindForName(file.name || "", file.type);
     if (!kind) {
       showBanner("“" + (file.name || "This file") + "” is not supported. Attach images, videos, audio, PDFs, or documents (Word, PowerPoint, Excel, text).");
@@ -2434,12 +2500,26 @@
       error: "",
       ready: Promise.resolve()
     };
-    if (item.type === "image") { item.previewUrl = fileUrl(filePath); }
+    if (item.type === "image") { item.previewUrl = isPsd(filePath) ? psdPreviewUrl(item) : fileUrl(filePath); }
     if (item.type === "video") { item.ready = prepareVideo(item); }
     if (item.type === "audio") { item.ready = prepareAudio(item); }
     attachments.push(item);
     renderAttachments();
     return item;
+  }
+
+  function isPsd(filePath) { return /\.ps[db]$/i.test(filePath || ""); }
+
+  function psdPreviewUrl(item) {
+    try {
+      var info = window.SomaPsd.read(node, item.path, 480);
+      var bytes = info.png || info.thumbnail;
+      item.badge = info.layers ? info.layers + " " + L(info.layers === 1 ? "layer" : "layers", info.layers === 1 ? "camada" : "camadas") : "PSD";
+      return bytes ? "data:" + (info.png ? "image/png" : "image/jpeg") + ";base64," + bytes.toString("base64") : "";
+    } catch (error) {
+      item.badge = "PSD";
+      return "";
+    }
   }
 
   function updateAttachment(item, status, badge, error) {
@@ -2457,6 +2537,7 @@
       card.className = "attachment" + (item.type === "image" ? "" : (item.type === "video" && item.posterUrl ? " media-attachment" : " file-attachment")) + (item.status === "preparing" ? " preparing" : "") + (item.status === "failed" ? " failed" : "");
       card.title = item.name + (item.note ? "\nNote: " + item.note : "") + (item.error ? "\n" + item.error : "");
       var thumb = item.type === "image" ? item.previewUrl : (item.type === "video" ? item.posterUrl : "");
+      if (item.type === "image" && !thumb) { card.classList.add("file-attachment"); }
       if (thumb) {
         var image = document.createElement("img");
         image.src = thumb;
@@ -2476,7 +2557,7 @@
         badge.textContent = badgeText;
         card.appendChild(badge);
       }
-      if (referenceStore) {
+      if (referenceStore && item.type !== "folder") {
         var save = document.createElement("button");
         save.className = "attachment-save" + (item.referenceId ? " saved" : "");
         save.type = "button";
@@ -2505,7 +2586,7 @@
   var selectionSeen = { layers: null, items: null, layersAt: 0, itemsAt: 0 };
 
   function readSelection() {
-    var ask = 'typeof AEAgent._panelSelection === "function" ? AEAgent._panelSelection() : "missing"';
+    var ask = '(typeof AEAgent !== "undefined" && typeof AEAgent._panelSelection === "function") ? AEAgent._panelSelection() : "missing"';
     return new Promise(function (resolve) {
       if (!cep || !HOST_REFS) { resolve(null); return; }
       function parse(raw) { try { resolve(JSON.parse(raw)); } catch (error) { resolve(null); } }
@@ -2514,6 +2595,7 @@
           if (raw !== "missing") { parse(raw); return; }
           // After Effects keeps an older Soma script in memory after a panel update: load the current one.
           var file = (extensionPath() + "/jsx/hosts/" + HOST.id + ".jsx").replace(/\\/g, "/");
+          hostScriptReady = null;
           cep.evalScript('$.evalFile(new File("' + file + '")); "loaded"', function () { cep.evalScript(ask, parse); });
         });
       }, function () { resolve(null); });
@@ -2861,12 +2943,66 @@
       (item.note ? ". The user's note about it: " + item.note : "") + ". File: " + item.path;
   }
 
+  // A Photoshop file: its size, layer tree (with the text of type layers) and flattened image.
+  function psdBlocks(filePath, heading) {
+    var info = window.SomaPsd.read(node, filePath, 1600);
+    var text = heading + " (" + info.width + "×" + info.height + " px, " + info.mode + ", " + info.depth + "-bit" + (info.psb ? ", large document format (PSB)" : "") + ", " + info.layers + " layers).";
+    text += info.tree ? "\nLayers, top to bottom (groups indented):\n" + info.tree : "\nIt has no separate layers (a flat image).";
+    if (info.png) {
+      return [{ type: "text", text: text + "\nThe flattened image (what the PSD looks like) follows." }, { type: "image", source: { type: "base64", media_type: "image/png", data: info.png.toString("base64") } }];
+    }
+    if (info.thumbnail) {
+      return [{ type: "text", text: text + "\nOnly Photoshop's small thumbnail of the image follows (the file was saved without “Maximize compatibility”, or in 32-bit)." },
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: info.thumbnail.toString("base64") } }];
+    }
+    return [{ type: "text", text: text + "\nNo picture of it could be read." }];
+  }
+
+  var FOLDER_READ_FILES = 12, FOLDER_TEXT_CHARS = 15000;
+
+  // A folder: the listing of everything inside, then the contents of up to 12 readable files
+  // (images, PSDs, PDFs, documents). Videos and audio are listed only.
+  function folderBlocks(item, number) {
+    var entries = window.SomaDocuments.folderEntries(node, item.path, 400);
+    var readable = entries.files.filter(function (file) { var kind = window.AEReferences.kindForName(file); return kind === "image" || kind === "document"; });
+    var chosen = readable.slice(0, FOLDER_READ_FILES);
+    var blocks = [{ type: "text", text: attachmentHeading(item, number, "folder") + ": a folder with " + entries.totalFiles + " files and " + entries.totalFolders + " subfolders.\nContents:\n" +
+      (entries.lines.join("\n") || "(empty)") + (entries.truncated ? "\n… (listing stops at 400 entries)" : "") + "\n" +
+      (chosen.length ? "The contents of " + chosen.length + " of its files follow" + (readable.length > FOLDER_READ_FILES ? " (the first " + FOLDER_READ_FILES + " readable ones)" : "") +
+        ". Videos and audio are only listed; attach one on its own to watch or hear it." : "None of its files can be read as text or images (videos and audio are only listed).") }];
+    var chain = Promise.resolve();
+    chosen.forEach(function (file, index) {
+      chain = chain.then(function () {
+        var heading = "File " + (index + 1) + "/" + chosen.length + " of the folder: “" + node.path.relative(item.path, file) + "” (file: " + file + ")";
+        if (isPsd(file)) { blocks.push.apply(blocks, psdBlocks(file, heading)); return; }
+        if (window.AEReferences.kindForName(file) === "image") {
+          return claudeImage({ path: file, name: node.path.basename(file) }).then(function (image) {
+            blocks.push({ type: "text", text: heading + (image.width ? " (" + image.width + "×" + image.height + " px)." : ".") });
+            blocks.push({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } });
+          });
+        }
+        var content = /\.pdf$/i.test(file) ? window.SomaDocuments.pdfText(node, file, FOLDER_TEXT_CHARS) : window.SomaDocuments.documentText(node, file);
+        blocks.push({ type: "text", text: heading + (content.length > FOLDER_TEXT_CHARS ? " (first " + FOLDER_TEXT_CHARS + " characters)" : "") + ":\n" + (content.slice(0, FOLDER_TEXT_CHARS) || "(empty)") });
+      }).catch(function (error) {
+        blocks.push({ type: "text", text: "File “" + node.path.relative(item.path, file) + "” could not be read: " + error.message });
+      });
+    });
+    return chain.then(function () { return blocks; });
+  }
+
   function buildAttachmentBlocks(items) {
     var blocks = [];
     var chain = Promise.resolve();
     items.forEach(function (item, index) {
       var number = index + 1;
       chain = chain.then(function () {
+        if (item.type === "folder") {
+          return folderBlocks(item, number).then(function (more) { blocks.push.apply(blocks, more); });
+        }
+        if (item.type === "image" && isPsd(item.path)) {
+          blocks.push.apply(blocks, psdBlocks(item.path, attachmentHeading(item, number, "Photoshop file")));
+          return;
+        }
         if (item.type === "image") {
           return claudeImage(item).then(function (image) {
             blocks.push({ type: "text", text: attachmentHeading(item, number, "image") + (image.width ? " (" + image.width + "×" + image.height + " px)." : ".") });
@@ -3627,6 +3763,7 @@
     }
   });
   elements.attachButton.addEventListener("click", function () { elements.imageInput.click(); });
+  elements.attachFolderButton.addEventListener("click", chooseFolder);
   elements.imageInput.addEventListener("change", function () {
     Array.prototype.forEach.call(elements.imageInput.files || [], addFile);
     elements.imageInput.value = "";

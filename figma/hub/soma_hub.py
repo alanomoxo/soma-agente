@@ -283,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
             h.resolve(body.get("id"), body.get("result"))
             self._send(200, {"ok": True})
         elif path == "/send":
-            images = [p for p in (body.get("paths") or []) if os.path.isfile(p)]
+            images = [p for p in (body.get("paths") or []) if os.path.exists(p)]  # files and folders
             for image in body.get("images") or []:
                 ext = os.path.splitext(image.get("name") or "")[1].lower() or ".png"
                 file = os.path.join(tempfile.gettempdir(), "soma-%s-upload-%s%s" % (key, uuid.uuid4().hex[:8], ext))
@@ -318,6 +318,11 @@ class Handler(BaseHTTPRequestHandler):
             # Files copied in Explorer/Finder or a copied image, for panels that cannot read them.
             from soma_core import attachments
             self._send(200, {"paths": attachments.clipboard_files()})
+        elif path == "/pick-folder":
+            # The plugin cannot open a folder chooser itself: the hub opens the system's.
+            from soma_core import attachments
+            chosen = attachments.pick_folder(i18n.L("Choose a folder: Soma reads what is inside", "Escolha uma pasta: o Soma lê o que tem dentro"))
+            self._send(200, {"paths": [chosen] if chosen else []})
         elif path == "/feedback":
             a.open_feedback()
             self._send(200, {"ok": True})
