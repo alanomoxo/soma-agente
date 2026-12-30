@@ -603,7 +603,7 @@ class Agent:
 
     def _instructions(self):
         extra = (self.settings.get("instructions") or "").strip()
-        return self.host.instructions + " " + extensions.instructions() + ((" Persistent user instructions for every request: " + extra) if extra else "")
+        return self.host.instructions + " " + extensions.instructions(self.host.id) + ((" Persistent user instructions for every request: " + extra) if extra else "")
 
     def _finish(self, error=None):
         self.proc = None

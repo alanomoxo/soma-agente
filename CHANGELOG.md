@@ -1,6 +1,9 @@
 # Changelog
 
-## 1.7.12
+## 1.8.0
+- Skills de motion design: o Soma já vem com um roteiro de produção (Recrie → Estilize → Anime → Sonorize → Publique) e skills para FFmpeg, Manim, Librosa, WhisperX, Openverse, React Postprocessing, three.quarks e Tweakpane, escritas para usar dentro do After Effects, Blender, Cinema 4D, Figma e Cavalry.
+- Skills recomendadas: Reanimate, Remotion Skills, Motion Design (LottieFiles), Motionmaxxing, Cinetic, MG Styles 15, Huashu Art Motion, Blender Skills, Anidoodle e EffectCraft, instaladas com um clique na aba Skills do painel Adobe ou pedindo ao agente. Elas baixam do GitHub numa versão fixa e revisada e ficam prontas na hora; as do Blender só aparecem no Blender.
+- O agente lê os arquivos de referência das skills (não só o SKILL.md), então skills grandes funcionam inteiras.
 - After Effects e Figma: anexe PSDs. A IA recebe a imagem final do PSD e a lista de camadas (grupos, textos com o conteúdo, smart objects, ajustes, camadas ocultas, opacidade e modo de mesclagem), sem precisar do Photoshop. No After Effects, ela também pode importar o PSD como composição com as camadas.
 - After Effects e Figma: anexe pastas inteiras (botão de pasta, arrastar a pasta para o painel do After Effects ou Ctrl+V de uma pasta copiada). O Soma lista tudo o que tem dentro, com as subpastas, e lê até 12 arquivos (imagens, PSDs, PDFs e documentos); vídeos e áudios aparecem só na lista.
 - After Effects: o agente continua funcionando depois de abrir outro projeto. O painel recarrega a ponte com o After Effects quando ela some, o desfazer do Soma não trava no projeto antigo e a IA é avisada de que o projeto mudou.

@@ -1,0 +1,59 @@
+{
+  "about": "Recommended skills from other authors, installed on request from GitHub at the commit pinned in ref (reviewed for Soma). Each path becomes one skill folder; hosts limits where the agent sees it (empty: every program). Read by python/soma_core/extensions.py and adobe/js/extensions.js.",
+  "entries": [
+    {
+      "name": "reanimate", "title": "Reanimate", "license": "MIT",
+      "summary": ["Rebuild an animation from a reference (site, video, gif, Lottie) frame by frame and check the copy against it.", "Recrie animações quadro a quadro a partir de uma referência (site, vídeo, gif, Lottie) e confira a cópia."],
+      "repo": "NiazMorshed2007/reanimate", "ref": "3f7a55a2986a84ca2173e86ee9127eefe31d046d", "paths": ["skills/reanimate"], "hosts": []
+    },
+    {
+      "name": "remotion", "title": "Remotion Skills", "license": "",
+      "summary": ["Make videos in React with Remotion: create, captions, media, render (14 skills).", "Produção de vídeos em React com o Remotion: criar, legendas, mídia, render (14 skills)."],
+      "repo": "remotion-dev/skills", "ref": "f5a5c35113cc558a1cadb5c2c1201adbdba368e3",
+      "paths": ["skills/remotion-best-practices", "skills/remotion-captions", "skills/remotion-create", "skills/remotion-docs", "skills/remotion-elements", "skills/remotion-interactivity", "skills/remotion-license", "skills/remotion-maps", "skills/remotion-markup", "skills/remotion-multimedia", "skills/remotion-render", "skills/remotion-saas", "skills/remotion-studio", "skills/remotion-upgrade"],
+      "hosts": []
+    },
+    {
+      "name": "motion-design", "title": "Motion Design Skill (LottieFiles)", "license": "MIT",
+      "summary": ["Timing, easing, choreography and the Disney principles for professional motion.", "Animações com ritmo e movimento profissional: timing, easing, coreografia e os princípios da Disney."],
+      "repo": "LottieFiles/motion-design-skill", "ref": "d77a9fc8cb371cab1ba5420df5bfd232cd14c9bb", "paths": ["skills/motion-design"], "hosts": []
+    },
+    {
+      "name": "motionmaxxing", "title": "Motionmaxxing", "license": "Apache-2.0",
+      "summary": ["Direct promo and launch films that look made by a senior motion designer, with timing measured from pro work.", "Transforme animações de IA em design profissional: direção, mundo, timing medido de trabalhos profissionais."],
+      "repo": "Tejashmakwana/motionmaxxing", "ref": "8c8ec0f2a6f6c9a0da15cd24f7b1298ab298368c", "paths": ["."], "hosts": []
+    },
+    {
+      "name": "cinetic", "title": "Cinetic", "license": "MIT",
+      "summary": ["Cinematic launch films and motion design from code (Remotion kit and Cinetic Studio).", "Crie vídeos cinematográficos via código (kit Remotion e Cinetic Studio)."],
+      "repo": "Leonxlnx/cinetic", "ref": "07e41b240ad41e3831732b2257e491882b6c4ef3", "paths": ["skills/cinetic", "skills/cinetic-studio"], "hosts": []
+    },
+    {
+      "name": "mg-styles-15", "title": "MG Styles 15", "license": "MIT",
+      "summary": ["15 motion design styles (cel boil, isometric, HUD, synthwave, Bauhaus…), each with its full prompt.", "15 estilos de animação via prompt (cel boil, isométrico, HUD, synthwave, Bauhaus…), cada um com o prompt completo."],
+      "repo": "Vincentwei1021/mg-styles-15", "ref": "e57d80ae94a0d0e3ab426d8393bb08c66e6d33d6", "paths": ["prompts"], "template": "mg-styles-15", "hosts": []
+    },
+    {
+      "name": "huashu-art-motion", "title": "Huashu Art Motion", "license": "MIT",
+      "summary": ["Animate illustrations and paintings in 35+ art styles, with explainer grammars (instructions in Chinese).", "Anime ilustrações com 35 estilos artísticos e gramáticas de explicação (instruções em chinês)."],
+      "repo": "alchaincyf/huashu-art-motion", "ref": "c55891be984aed48fa687809f2e3859382e2cf8d", "paths": ["."], "hosts": []
+    },
+    {
+      "name": "blender-skills", "title": "Blender Skills", "license": "MIT",
+      "summary": ["Professional Blender workflows: modeling, UVs, PBR, baking, rigging, animation, simulation, render and export (28 skills).", "Técnicas profissionais de Blender: modelagem, UV, PBR, bake, rig, animação, simulação, render e exportação (28 skills)."],
+      "repo": "EL4CTEO/blender-skills", "ref": "d26a1324ab74b5e1b952b1f7d5e776231d3aae8e",
+      "paths": ["skills/blender-addon-development", "skills/blender-animation", "skills/blender-asset-qa", "skills/blender-camera-framing", "skills/blender-character-rigging", "skills/blender-clothing", "skills/blender-compositing", "skills/blender-core", "skills/blender-environment-kits", "skills/blender-export-pipelines", "skills/blender-facial-shapekeys", "skills/blender-game-optimization", "skills/blender-gaussian-splats", "skills/blender-geometry-nodes", "skills/blender-hair-grooming", "skills/blender-hardsurface-modeling", "skills/blender-lighting-lookdev", "skills/blender-pbr-materials", "skills/blender-pipeline-automation", "skills/blender-rendering", "skills/blender-retopology-uv", "skills/blender-scene-setup", "skills/blender-sculpting", "skills/blender-simulation", "skills/blender-stylized-npr", "skills/blender-texture-baking", "skills/blender-video-editing", "skills/blender-weather-fx"],
+      "hosts": ["blender"]
+    },
+    {
+      "name": "anidoodle", "title": "Anidoodle", "license": "Apache-2.0",
+      "summary": ["Code-drawn illustrations, loops and films in 32 styles, with score and subtitles.", "Crie desenhos e animações em loop via código, em 32 estilos, com trilha e legendas."],
+      "repo": "alexgreensh/anidoodle", "ref": "4c782c89199ed27ab6394b9b1a744eb61e9fc159", "paths": ["skills/anidoodle"], "hosts": []
+    },
+    {
+      "name": "effectcraft", "title": "EffectCraft", "license": "Apache-2.0",
+      "summary": ["Compose and animate in EffectCraft (Rust motion graphics tool) through its MCP server; add that server as a connector.", "Composição de efeitos visuais no EffectCraft (Rust) pelo servidor MCP dele; cadastre esse servidor como conector."],
+      "repo": "storytold/effectcraft", "ref": "41cdc40341d11d0b22173eef6b44e762c8c8f134", "paths": [".opencode/skills/effectcraft"], "hosts": []
+    }
+  ]
+}

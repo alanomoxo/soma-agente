@@ -1,7 +1,8 @@
 // Skills and connectors shared by every Soma program (same files and rules as
 // python/soma_core/extensions.py). Skills are SKILL.md folders; connectors are
 // MCP servers. Connectors added by the agent and skills downloaded from a URL
-// stay pending until the user approves them.
+// stay pending until the user approves them. Soma's own skills are copied from
+// bundledDir (soma_core/skills) and catalog skills download from GitHub at a pinned commit.
 (function (root, factory) {
   var api = factory();
   if (typeof module === "object" && module.exports) { module.exports = api; }
@@ -9,10 +10,18 @@
 }(typeof window !== "undefined" ? window : this, function () {
   "use strict";
 
-  function Extensions(n, dataDir) {
+  function Extensions(n, dataDir, bundledDir) {
     this.n = n;
     this.dataDir = dataDir;
+    this.bundledDir = bundledDir || "";
+    this.seeded = false;
   }
+
+  var SOURCE_FILE = ".soma-source.json", BUNDLED_RECORD = ".soma-bundled.json";
+  var FLAGS = ["SKILL.md", ".disabled", ".pending", SOURCE_FILE];
+  // Catalog downloads keep text the agent can read (instructions, references, scripts) and skip media.
+  var TEXT_EXTENSIONS = ".md .markdown .txt .json .jsonc .yaml .yml .toml .ini .csv .tsv .xml .svg .html .htm .css .js .mjs .cjs .ts .tsx .jsx .py .sh .ps1 .bat .lua .rs .glsl .frag .vert .wgsl .hlsl .srt .vtt .ass .lottie .jsxinc .expr .sql".split(" ");
+  var MAX_CATALOG_FILE = 1500000;
 
   function slugify(name) {
     var slug = String(name || "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -45,17 +54,93 @@
   Extensions.prototype.skillsDir = function () {
     var dir = this.n.path.join(this.dataDir, "skills");
     this.n.fs.mkdirSync(dir, { recursive: true });
+    this.seedBundled(dir);
     return dir;
+  };
+
+  Extensions.prototype.readJson = function (file, fallback) {
+    try {
+      var data = JSON.parse(this.n.fs.readFileSync(file, "utf8"));
+      return data && typeof data === "object" && Array.isArray(data) === Array.isArray(fallback) ? data : fallback;
+    } catch (error) { return fallback; }
+  };
+
+  // SHA-1 of a SKILL.md with Unix line endings (the same as python/soma_core), to see whether the user edited it.
+  Extensions.prototype.skillHash = function (folder) {
+    try {
+      var text = this.n.fs.readFileSync(this.n.path.join(folder, "SKILL.md")).toString("latin1").replace(/\r\n/g, "\n");
+      return this.n.crypto ? this.n.crypto.createHash("sha1").update(text, "latin1").digest("hex") : "";
+    } catch (error) { return ""; }
+  };
+
+  // A skill the user (or the agent) rewrote is theirs now: no bundled updates, no catalog hosts.
+  Extensions.prototype.forgetSource = function (folder) {
+    try { this.n.fs.unlinkSync(this.n.path.join(folder, SOURCE_FILE)); } catch (error) { /* absent */ }
+  };
+
+  Extensions.prototype.writeJson = function (file, data) {
+    this.n.fs.writeFileSync(file, JSON.stringify(data, null, 2), "utf8");
+  };
+
+  function copyTree(fs, path, from, to) {
+    fs.mkdirSync(to, { recursive: true });
+    fs.readdirSync(from).forEach(function (entry) {
+      var source = path.join(from, entry), target = path.join(to, entry);
+      if (fs.statSync(source).isDirectory()) { copyTree(fs, path, source, target); } else { fs.copyFileSync(source, target); }
+    });
+  }
+
+  // Soma's own skills: copied once, updated when their version changes, never recreated after the user deletes one.
+  Extensions.prototype.seedBundled = function (root) {
+    var self = this, fs = this.n.fs, path = this.n.path, bundled = this.bundledDir;
+    if (this.seeded || !bundled || !fs.existsSync(bundled)) { return; }
+    this.seeded = true;
+    var recordFile = path.join(root, BUNDLED_RECORD), record = this.readJson(recordFile, {}), changed = {}, any = false;
+    function has(slug) { return Object.prototype.hasOwnProperty.call(record, slug); }
+    fs.readdirSync(bundled).sort().forEach(function (slug) {
+      var source = path.join(bundled, slug);
+      if (slug.charAt(0) === "_" || !fs.existsSync(path.join(source, "SKILL.md"))) { return; }
+      try {
+        var version = parseSkill(fs.readFileSync(path.join(source, "SKILL.md"), "utf8")).meta.version || "1";
+        var target = path.join(root, slug), mine = self.readJson(path.join(target, SOURCE_FILE), {});
+        if (has(slug) || mine.bundled) {
+          // Deleted by the user, a skill of theirs with the same name, already current,
+          // or edited by the user since it was copied (their version wins).
+          if (!fs.existsSync(target) || (has(slug) && record[slug] === null) || mine.version === version || !mine.bundled || mine.sha1 !== self.skillHash(target)) {
+            if (!has(slug)) { changed[slug] = mine.version || null; any = true; }
+            return;
+          }
+        } else if (fs.existsSync(target)) { changed[slug] = null; any = true; return; }
+        copyTree(fs, path, source, target);
+        self.writeJson(path.join(target, SOURCE_FILE), { bundled: true, version: version, sha1: self.skillHash(target) });
+        changed[slug] = version; any = true;
+      } catch (error) { /* skip this one */ }
+    });
+    if (any) {
+      try {
+        // Another Soma program may have seeded at the same time: merge with what is on disk now.
+        var current = this.readJson(recordFile, {});
+        Object.keys(changed).forEach(function (slug) { if (current[slug] === undefined || current[slug] === null || changed[slug] !== null) { current[slug] = changed[slug]; } });
+        this.writeJson(recordFile, current);
+      } catch (error) { /* read-only */ }
+    }
+  };
+
+  Extensions.prototype.skillHosts = function (folder, meta) {
+    var hosts = (this.readJson(this.n.path.join(folder, SOURCE_FILE), {}) || {}).hosts || [];
+    if (!hosts.length && meta["soma-hosts"]) { hosts = meta["soma-hosts"].split(",").map(function (h) { return h.trim().toLowerCase(); }).filter(Boolean); }
+    return hosts;
   };
 
   Extensions.prototype.listSkills = function () {
     var self = this, fs = this.n.fs, path = this.n.path, root = this.skillsDir();
     return fs.readdirSync(root).sort().map(function (slug) {
-      var file = path.join(root, slug, "SKILL.md");
-      if (!fs.existsSync(file)) { return null; }
+      var folder = path.join(root, slug), file = path.join(folder, "SKILL.md");
+      if (slug.charAt(0) === "." || !fs.existsSync(file)) { return null; }
       var meta = parseSkill(fs.readFileSync(file, "utf8")).meta;
-      var state = fs.existsSync(path.join(root, slug, ".pending")) ? "pending" : (fs.existsSync(path.join(root, slug, ".disabled")) ? "disabled" : "enabled");
-      return { name: slug, title: meta.name || slug, description: meta.description || "", state: state };
+      var state = fs.existsSync(path.join(folder, ".pending")) ? "pending" : (fs.existsSync(path.join(folder, ".disabled")) ? "disabled" : "enabled");
+      var source = self.readJson(path.join(folder, SOURCE_FILE), {}) || {};
+      return { name: slug, title: meta.name || slug, description: meta.description || "", state: state, hosts: self.skillHosts(folder, meta), source: source.bundled ? "soma" : (source.catalog || "") };
     }).filter(Boolean);
   };
 
@@ -65,19 +150,42 @@
     if (state === "pending" || state === "disabled") { fs.writeFileSync(path.join(folder, "." + state), ""); }
   };
 
-  Extensions.prototype.readSkill = function (name) {
+  // Real paths, so links and junctions cannot lead out of the skill folder.
+  function inside(fs, path, target, folder) {
+    try {
+      var relative = path.relative(fs.realpathSync(folder), fs.realpathSync(target));
+      return !!relative && relative.indexOf("..") !== 0 && !path.isAbsolute(relative);
+    } catch (error) { return false; }
+  }
+
+  Extensions.prototype.readSkill = function (name, file) {
     var fs = this.n.fs, path = this.n.path, slug = slugify(name), folder = path.join(this.skillsDir(), slug);
-    var file = path.join(folder, "SKILL.md");
-    if (!fs.existsSync(file)) { throw new Error("Skill " + name + " not found. Use soma_list_skills."); }
+    var skillFile = path.join(folder, "SKILL.md");
+    if (!fs.existsSync(skillFile)) { throw new Error("Skill " + name + " not found. Use soma_list_skills."); }
     if (fs.existsSync(path.join(folder, ".pending"))) { throw new Error("Skill " + slug + " is waiting for the user's approval in the Soma panel."); }
+    if (file) {
+      var target = path.resolve(folder, String(file).replace(/\\/g, "/").replace(/^\/+/, ""));
+      var relative = path.relative(folder, target);
+      if (!relative || !fs.existsSync(target) || !inside(fs, path, target, folder) || !fs.statSync(target).isFile()) {
+        throw new Error(file + " is not a file of skill " + slug + ". Use the paths listed by soma_read_skill.");
+      }
+      var data = fs.readFileSync(target);
+      if (data.slice(0, 4096).indexOf(0) >= 0) { throw new Error(file + " is a binary file."); }
+      return { name: slug, file: relative.replace(/\\/g, "/"), text: data.slice(0, 300000).toString("utf8"), truncated: data.length > 300000 };
+    }
     var files = [];
     (function walk(dir) {
       fs.readdirSync(dir).forEach(function (entry) {
         var full = path.join(dir, entry);
-        if (fs.statSync(full).isDirectory()) { walk(full); } else if (["SKILL.md", ".pending", ".disabled"].indexOf(entry) < 0) { files.push(path.relative(folder, full)); }
+        if (fs.lstatSync(full).isSymbolicLink() || !inside(fs, path, full, folder)) { return; }
+        if (fs.statSync(full).isDirectory()) { walk(full); } else if (FLAGS.indexOf(entry) < 0) { files.push(path.relative(folder, full).replace(/\\/g, "/")); }
       });
     }(folder));
-    return { name: slug, folder: folder, skill: fs.readFileSync(file, "utf8"), files: files.slice(0, 100) };
+    // Instructions and references first: they are what the agent reads next.
+    function key(p) { return [/\.(md|txt)$/i.test(p) ? 0 : 1, p.split("/").length, p]; }
+    files.sort(function (a, b) { var x = key(a), y = key(b); return x[0] - y[0] || x[1] - y[1] || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0); });
+    return { name: slug, folder: folder, skill: fs.readFileSync(skillFile, "utf8"), files: files.slice(0, 300), total_files: files.length,
+      note: "Read any of these files with soma_read_skill and the file argument (path relative to the skill)." };
   };
 
   Extensions.prototype.writeSkill = function (name, description, instructions, state) {
@@ -85,6 +193,7 @@
     this.n.fs.mkdirSync(folder, { recursive: true });
     var text = "---\nname: " + name + "\ndescription: " + String(description || "").replace(/\n/g, " ") + "\n---\n\n" + String(instructions || "").trim() + "\n";
     this.n.fs.writeFileSync(path.join(folder, "SKILL.md"), text, "utf8");
+    this.forgetSource(folder);
     this.mark(folder, state || "enabled");
     return { name: slug, state: state || "enabled", folder: folder };
   };
@@ -102,6 +211,7 @@
         if (fs.statSync(source).isDirectory()) { copy(source, target); } else { fs.copyFileSync(source, target); }
       });
     }(path.dirname(file), folder));
+    this.forgetSource(folder);
     this.mark(folder, "enabled");
     return slug;
   };
@@ -122,13 +232,15 @@
     var https = this.n.https, NodeBuffer = this.n.Buffer;
     return new Promise(function (resolve, reject) {
       (function fetch(target, hops) {
-        https.get(target, { headers: { "User-Agent": "SomaAgente", Accept: accept || "application/vnd.github+json" } }, function (res) {
+        var req = https.get(target, { headers: { "User-Agent": "SomaAgente", Accept: accept || "application/vnd.github+json" } }, function (res) {
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 5) { res.resume(); fetch(res.headers.location, hops + 1); return; }
           if (res.statusCode !== 200) { res.resume(); reject(new Error("HTTP " + res.statusCode + " for " + target)); return; }
           var chunks = [];
           res.on("data", function (c) { chunks.push(c); });
           res.on("end", function () { resolve(NodeBuffer.concat(chunks)); });
+          res.on("error", reject);
         }).on("error", reject);
+        req.setTimeout(60000, function () { req.destroy(new Error("Timed out downloading " + target)); });
       }(url, 0));
     });
   };
@@ -172,8 +284,103 @@
         fs.rmSync(result.folder, { recursive: true, force: true });
         throw new Error("No SKILL.md found at " + url + ".");
       }
+      self.forgetSource(result.folder);
       self.mark(result.folder, "pending");
       return { name: result.slug, state: "pending", note: "Downloaded skills need the user's approval in the Soma panel before use." };
+    });
+  };
+
+  // ------------------------------------------------------------------- catalog
+  Extensions.prototype.loadCatalog = function () {
+    if (!this.bundledDir) { return []; }
+    return (this.readJson(this.n.path.join(this.bundledDir, "catalog.json"), {}) || {}).entries || [];
+  };
+
+  function entrySlugs(entry) {
+    return entry.paths.map(function (p) { return (p === "." || p === "" || entry.template) ? entry.name : slugify(p.replace(/\/+$/, "").split("/").pop()); });
+  }
+
+  Extensions.prototype.fromCatalog = function (folder, name) {
+    return this.n.fs.existsSync(this.n.path.join(folder, "SKILL.md")) && this.readJson(this.n.path.join(folder, SOURCE_FILE), {}).catalog === name;
+  };
+
+  // Puts work in target's place; the old copy comes back if that fails (a locked file on Windows).
+  Extensions.prototype.swapIn = function (work, target) {
+    var fs = this.n.fs, old = null;
+    if (fs.existsSync(target)) {
+      old = target + ".old-" + Date.now();
+      fs.renameSync(target, old);
+    }
+    try { fs.renameSync(work, target); } catch (error) { if (old) { fs.renameSync(old, target); } throw error; }
+    if (old) { try { fs.rmSync(old, { recursive: true, force: true }); } catch (error) { /* removed next time */ } }
+  };
+
+  Extensions.prototype.skillCatalog = function () {
+    var self = this, path = this.n.path, root = this.skillsDir();
+    return this.loadCatalog().map(function (entry) {
+      var slugs = entrySlugs(entry);
+      return { name: entry.name, title: entry.title || entry.name, summary: entry.summary || ["", ""], license: entry.license || "", hosts: entry.hosts || [], skills: slugs,
+        installed: slugs.every(function (slug) { return self.fromCatalog(path.join(root, slug), entry.name); }), source: "https://github.com/" + entry.repo };
+    });
+  };
+
+  function wanted(file) {
+    var name = file.split("/").pop(), dot = name.lastIndexOf(".");
+    if (file.split("/").some(function (part) { return part.indexOf(".git") === 0; })) { return false; }
+    return (dot > 0 && TEXT_EXTENSIONS.indexOf(name.slice(dot).toLowerCase()) >= 0) || /^(LICENSE|NOTICE|COPYING|README)/i.test(name);
+  }
+
+  // Downloads a catalog entry at its pinned commit, one folder per path, ready to use (the catalog is reviewed for Soma).
+  Extensions.prototype.installFromCatalog = function (name) {
+    var self = this, fs = this.n.fs, path = this.n.path;
+    var entry = this.loadCatalog().filter(function (e) { return e.name === slugify(name); })[0];
+    if (!entry) { return Promise.reject(new Error(name + " is not in the Soma skill catalog. Use soma_skill_catalog to see the names.")); }
+    var root = this.skillsDir(), slugs = entrySlugs(entry), installed = [], total = 0, skipped = 0;
+    var taken = slugs.filter(function (slug) { return fs.existsSync(path.join(root, slug)) && !self.fromCatalog(path.join(root, slug), entry.name); })[0];
+    if (taken) { return Promise.reject(new Error("There is already a skill named " + taken + " that did not come from the catalog. Rename or delete it in the Soma panel first; it was left untouched.")); }
+    return this.get("https://api.github.com/repos/" + entry.repo + "/git/trees/" + entry.ref + "?recursive=1").then(function (body) {
+      var tree = JSON.parse(body.toString("utf8"));
+      if (tree.truncated) { throw new Error("GitHub returned a partial file list for " + entry.repo + "; try again later."); }
+      var blobs = (tree.tree || []).filter(function (item) { return item.type === "blob"; });
+      return entry.paths.reduce(function (chain, p, i) {
+        return chain.then(function () {
+          var slug = slugs[i], prefix = (p === "." || p === "") ? "" : p.replace(/\/+$/, "") + "/";
+          var files = blobs.filter(function (b) { return b.path.indexOf(prefix) === 0; });
+          var keep = files.filter(function (b) { return wanted(b.path) && (b.size || 0) <= MAX_CATALOG_FILE; });
+          skipped += files.length - keep.length;
+          var work = path.join(root, "." + slug + ".download");
+          fs.rmSync(work, { recursive: true, force: true });
+          var queue = keep.slice(), failure = null;
+          // Each worker stops at the first failure and never rejects, so every download has ended before work is removed.
+          function worker() {
+            var blob = failure ? null : queue.shift();
+            if (!blob) { return Promise.resolve(); }
+            var destination = path.join.apply(path, [work].concat(blob.path.slice(prefix.length).split("/")));
+            var url = "https://raw.githubusercontent.com/" + entry.repo + "/" + entry.ref + "/" + blob.path.split("/").map(encodeURIComponent).join("/");
+            return self.get(url, "application/octet-stream").then(function (data) {
+              if (failure) { return; }
+              fs.mkdirSync(path.dirname(destination), { recursive: true });
+              fs.writeFileSync(destination, data);
+            }).then(worker, function (error) { failure = failure || error; });
+          }
+          var workers = [];
+          for (var w = 0; w < 8; w++) { workers.push(worker()); }
+          return Promise.all(workers).then(function () {
+            if (failure) { throw failure; }
+            fs.mkdirSync(work, { recursive: true });
+            if (entry.template) { fs.copyFileSync(path.join(self.bundledDir, "_templates", entry.template, "SKILL.md"), path.join(work, "SKILL.md")); }
+            if (!fs.existsSync(path.join(work, "SKILL.md"))) { throw new Error("No SKILL.md in " + entry.repo + "/" + p + "."); }
+            var target = path.join(root, slug), disabled = fs.existsSync(path.join(target, ".disabled"));
+            self.swapIn(work, target);
+            self.writeJson(path.join(target, SOURCE_FILE), { catalog: entry.name, repo: entry.repo, ref: entry.ref, hosts: entry.hosts || [] });
+            self.mark(target, disabled ? "disabled" : "enabled");
+            installed.push(slug);
+            total += keep.length;
+          }).catch(function (error) { fs.rmSync(work, { recursive: true, force: true }); throw error; });
+        });
+      }, Promise.resolve());
+    }).then(function () {
+      return { catalog: entry.name, installed: installed, files: total, skipped_media_files: skipped, state: "enabled", note: "Ready now in every Soma program. Read the skill with soma_read_skill before following it." };
     });
   };
 
@@ -239,12 +446,21 @@
   };
 
   // ------------------------------------------------------------- agent side
-  Extensions.prototype.instructions = function () {
-    var skills = this.listSkills().filter(function (s) { return s.state === "enabled"; });
+  function shorten(text) {
+    text = String(text).replace(/\s+/g, " ").trim();
+    return text.length <= 240 ? text : text.slice(0, 239).replace(/\s+$/, "") + "…";
+  }
+
+  function forHost(hosts, host) { return !host || !hosts || !hosts.length || hosts.indexOf(host) >= 0; }
+
+  Extensions.prototype.instructions = function (host) {
+    var skills = this.listSkills().filter(function (s) { return s.state === "enabled" && forHost(s.hosts, host); });
     var connectors = this.activeConnectors();
-    var lines = ["Skills and connectors: you can extend yourself. soma_create_skill saves reusable know-how the user asks you to remember (a workflow, a style guide); soma_install_skill downloads a SKILL.md or a GitHub skill folder; soma_add_connector registers an MCP server (stdio command or HTTP URL). Downloaded skills and new connectors only work after the user approves them in the Soma panel, so tell the user to approve them; connectors become available from the next message.",
+    var lines = ["Skills and connectors: you can extend yourself. soma_create_skill saves reusable know-how the user asks you to remember (a workflow, a style guide); soma_install_skill downloads a SKILL.md or a GitHub skill folder, or installs a skill from the Soma catalog by name; soma_add_connector registers an MCP server (stdio command or HTTP URL). Skills downloaded from a URL and new connectors only work after the user approves them in the Soma panel, so tell the user to approve them; catalog skills are ready at once; connectors become available from the next message. Skills can have reference files: soma_read_skill lists them and reads one with the file argument.",
       "Updates: soma_check_update checks GitHub for a newer Soma Agente; when the user asks about updates or new versions, call it and answer with the installed and latest versions and what changed. soma_install_update installs it, only when the user asks."];
-    if (skills.length) { lines.push("Available skills (call soma_read_skill before using one whose description matches the request): " + skills.map(function (s) { return s.name + " — " + (s.description || s.title); }).join("; ") + "."); }
+    if (skills.length) { lines.push("Available skills (call soma_read_skill before using one whose description matches the request): " + skills.map(function (s) { return s.name + " — " + shorten(s.description || s.title); }).join("; ") + "."); }
+    var missing = this.skillCatalog().filter(function (e) { return !e.installed && forHost(e.hosts, host); });
+    if (missing.length) { lines.push("Soma skill catalog, not installed yet (when a request would clearly benefit from one, tell the user and install it with soma_install_skill {catalog: name}): " + missing.map(function (e) { return e.name + " — " + e.summary[0]; }).join("; ") + "."); }
     var names = Object.keys(connectors);
     if (names.length) { lines.push("Connected MCP servers you can use alongside the program's tools: " + names.map(function (n) { return n + (connectors[n].description ? " (" + connectors[n].description + ")" : ""); }).join(", ") + "."); }
     return " " + lines.join(" ");
@@ -255,9 +471,10 @@
   function byName(extra) { return { type: "object", properties: { name: str }, required: ["name"], additionalProperties: false }; }
   Extensions.TOOLS = [
     { name: "soma_list_skills", description: "List the Soma skills (reusable instructions) with their state.", inputSchema: empty },
-    { name: "soma_read_skill", description: "Read a skill's SKILL.md (and list its extra files) before following it.", inputSchema: byName() },
+    { name: "soma_read_skill", description: "Read a skill's SKILL.md and list its other files before following it; with file, read one of those files (a reference, an example, a script).", inputSchema: { type: "object", properties: { name: str, file: { type: "string", description: "Path relative to the skill folder, as listed." } }, required: ["name"], additionalProperties: false } },
     { name: "soma_create_skill", description: "Create or update a skill from instructions you write (what to do, steps, preferences). Ready immediately, in every Soma program.", inputSchema: { type: "object", properties: { name: str, description: { type: "string", description: "When to use it, one sentence." }, instructions: { type: "string", description: "Markdown instructions." } }, required: ["name", "description", "instructions"], additionalProperties: false } },
-    { name: "soma_install_skill", description: "Download a skill from a URL: a SKILL.md file or a GitHub folder (github.com/<owner>/<repo>/tree/<branch>/<path>). Waits for the user's approval.", inputSchema: { type: "object", properties: { url: str }, required: ["url"], additionalProperties: false } },
+    { name: "soma_install_skill", description: "Install a skill: catalog = a name from soma_skill_catalog (ready at once), or url = a SKILL.md file or a GitHub folder (github.com/<owner>/<repo>/tree/<branch>/<path>), which waits for the user's approval.", inputSchema: { type: "object", properties: { catalog: str, url: str }, additionalProperties: false } },
+    { name: "soma_skill_catalog", description: "List the recommended skills of the Soma catalog (motion design, Remotion, Blender…) and whether each is installed.", inputSchema: empty },
     { name: "soma_delete_skill", description: "Delete a skill.", inputSchema: byName() },
     { name: "soma_list_connectors", description: "List the MCP connectors and their state (enabled, pending approval, disabled).", inputSchema: empty },
     { name: "soma_add_connector", description: "Register an MCP server as a connector: either command + args (+ env) for a stdio server, or url (+ headers) for an HTTP server. The user must approve it in the Soma panel; it is usable from the next message.", inputSchema: { type: "object", properties: { name: str, description: str, command: str, args: { type: "array", items: str }, env: { type: "object", additionalProperties: str }, url: str, headers: { type: "object", additionalProperties: str } }, required: ["name"], additionalProperties: false } },
@@ -320,9 +537,13 @@
     return Promise.resolve().then(function () {
       switch (name) {
         case "soma_list_skills": return { skills: self.listSkills() };
-        case "soma_read_skill": return self.readSkill(args.name);
+        case "soma_read_skill": return self.readSkill(args.name, args.file);
         case "soma_create_skill": return self.writeSkill(args.name, args.description, args.instructions, "enabled");
-        case "soma_install_skill": return self.installSkillFromUrl(String(args.url || ""));
+        case "soma_install_skill":
+          if (args.catalog) { return self.installFromCatalog(String(args.catalog)); }
+          if (args.url) { return self.installSkillFromUrl(String(args.url)); }
+          throw new Error("Give catalog (a name from soma_skill_catalog) or url.");
+        case "soma_skill_catalog": return { catalog: self.skillCatalog() };
         case "soma_delete_skill": return self.deleteSkill(args.name);
         case "soma_list_connectors":
           var all = self.loadConnectors();

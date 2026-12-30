@@ -20,6 +20,11 @@ function Copy-Core($destination) {
     Get-ChildItem $destination -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
 }
 
+# Adobe panel, with Soma's skills and the skill catalog (soma_core\skills) in skills\.
+$adobe = Join-Path $stage "adobe"
+Copy-Item (Join-Path $root "adobe") $adobe -Recurse
+Copy-Item (Join-Path $root "python\soma_core\skills") (Join-Path $adobe "skills") -Recurse
+
 # Blender add-on and Cinema 4D plugin each carry their own copy of soma_core.
 Copy-Item (Join-Path $root "blender\soma_agente") (Join-Path $stage "blender") -Recurse
 Copy-Core (Join-Path $stage "blender")
@@ -50,7 +55,7 @@ function New-Zip($zipPath, $source, $prefix) {
     $zip.Dispose()
 }
 
-New-Zip (Join-Path $work "cep.zip") (Join-Path $root "adobe") ""
+New-Zip (Join-Path $work "cep.zip") $adobe ""
 New-Zip (Join-Path $work "blender.zip") (Join-Path $stage "blender") ""
 New-Zip (Join-Path $work "c4d.zip") (Join-Path $stage "c4d") ""
 New-Zip (Join-Path $work "figma.zip") $figma ""
@@ -106,7 +111,7 @@ $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
 $mac = Join-Path $stage "mac"
 $files = Join-Path $mac "Arquivos"
 New-Item -ItemType Directory (Join-Path $files "Blender"), (Join-Path $files "Cinema 4D"), (Join-Path $files "Cavalry") | Out-Null
-Copy-Item (Join-Path $root "adobe") (Join-Path $files "Adobe") -Recurse
+Copy-Item $adobe (Join-Path $files "Adobe") -Recurse
 Copy-Item (Join-Path $stage "blender") (Join-Path $files "Blender\soma_agente") -Recurse
 Copy-Item (Join-Path $stage "c4d") (Join-Path $files "Cinema 4D\soma_agente") -Recurse
 Copy-Item (Join-Path $root "cavalry\Soma Agente.js") (Join-Path $files "Cavalry")
