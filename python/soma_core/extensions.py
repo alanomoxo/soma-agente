@@ -10,8 +10,16 @@ added by the agent (or installed from the internet) stays pending until the
 user approves it in a Soma panel. The same goes for skills downloaded from a
 URL, because their text becomes instructions for the agent.
 
+Soma ships some skills of its own (soma_core/skills/<slug>/SKILL.md): they are
+copied into the data folder once, updated when their `version` changes, and
+never recreated after the user deletes one. soma_core/skills/catalog.json lists
+recommended skills by other authors, downloaded from GitHub at a pinned commit
+when the user (or the agent, for the user) installs them.
+
 Everything lives in the shared data folder:
     skills/<slug>/SKILL.md          (a file named .disabled or .pending marks state)
+    skills/<slug>/.soma-source.json where it came from: {"bundled": true} or {"catalog", "repo", "ref", "hosts"}
+    skills/.soma-bundled.json       {slug: version} of the bundled skills already copied
     connectors.json                 {"connectors": {name: {...}}}
 """
 import json
@@ -21,16 +29,94 @@ import shutil
 import ssl
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from . import system
 
 SLUG = re.compile(r"[^a-z0-9-]+")
+BUNDLED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
+SOURCE_FILE = ".soma-source.json"
+BUNDLED_RECORD = ".soma-bundled.json"
+FLAGS = ("SKILL.md", ".disabled", ".pending", SOURCE_FILE)
+# Catalog downloads keep text the agent can read (instructions, references, scripts) and skip media.
+TEXT_EXTENSIONS = {".md", ".markdown", ".txt", ".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".csv", ".tsv", ".xml", ".svg",
+                   ".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".sh", ".ps1", ".bat", ".lua", ".rs",
+                   ".glsl", ".frag", ".vert", ".wgsl", ".hlsl", ".srt", ".vtt", ".ass", ".lottie", ".jsx", ".jsxinc", ".expr", ".sql"}
+MAX_CATALOG_FILE = 1_500_000
+_seeded = False
 
 
 def _skills_dir():
     path = os.path.join(system.data_directory(), "skills")
     os.makedirs(path, exist_ok=True)
+    _seed_bundled(path)
     return path
+
+
+def _read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(path, data):
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, ensure_ascii=False)
+
+
+def _copy_files(source, target):
+    """Copies a skill folder's files over target, keeping target's state flags."""
+    for path, _dirs, files in os.walk(source):
+        destination = os.path.join(target, os.path.relpath(path, source))
+        os.makedirs(destination, exist_ok=True)
+        for name in files:
+            shutil.copyfile(os.path.join(path, name), os.path.join(destination, name))
+
+
+def _seed_bundled(root):
+    """Copies the skills Soma ships into the data folder (once per process)."""
+    global _seeded
+    if _seeded or not os.path.isdir(BUNDLED_DIR):
+        return
+    _seeded = True
+    record_file = os.path.join(root, BUNDLED_RECORD)
+    record = _read_json(record_file, {})
+    changed = False
+    for slug in sorted(os.listdir(BUNDLED_DIR)):
+        source = os.path.join(BUNDLED_DIR, slug)
+        if slug.startswith("_") or not os.path.isfile(os.path.join(source, "SKILL.md")):
+            continue
+        try:
+            with open(os.path.join(source, "SKILL.md"), "r", encoding="utf-8") as handle:
+                version = parse_skill(handle.read())[0].get("version") or "1"
+            target = os.path.join(root, slug)
+            if slug in record:
+                # Deleted by the user, a skill of theirs with the same name, or already current.
+                if not os.path.isdir(target) or record[slug] is None or record[slug] == version:
+                    continue
+            elif os.path.isdir(target):
+                record[slug], changed = None, True
+                continue
+            _copy_files(source, target)
+            _write_json(os.path.join(target, SOURCE_FILE), {"bundled": True, "version": version})
+            record[slug], changed = version, True
+        except OSError:
+            continue
+    if changed:
+        try:
+            _write_json(record_file, record)
+        except OSError:
+            pass
+
+
+def _skill_hosts(folder, meta):
+    """Programs a skill is meant for (empty: every program)."""
+    hosts = _read_json(os.path.join(folder, SOURCE_FILE), {}).get("hosts") or []
+    if not hosts and meta.get("soma-hosts"):
+        hosts = [h.strip().lower() for h in meta["soma-hosts"].split(",") if h.strip()]
+    return hosts
 
 
 def _connectors_file():
@@ -77,27 +163,43 @@ def list_skills():
             continue
         with open(file, "r", encoding="utf-8", errors="replace") as handle:
             meta, _ = parse_skill(handle.read())
-        state = "pending" if os.path.exists(os.path.join(root, slug, ".pending")) else ("disabled" if os.path.exists(os.path.join(root, slug, ".disabled")) else "enabled")
-        skills.append({"name": slug, "title": meta.get("name") or slug, "description": meta.get("description", ""), "state": state})
+        folder = os.path.join(root, slug)
+        state = "pending" if os.path.exists(os.path.join(folder, ".pending")) else ("disabled" if os.path.exists(os.path.join(folder, ".disabled")) else "enabled")
+        source = _read_json(os.path.join(folder, SOURCE_FILE), {})
+        skills.append({"name": slug, "title": meta.get("name") or slug, "description": meta.get("description", ""), "state": state,
+                       "hosts": _skill_hosts(folder, meta), "source": "soma" if source.get("bundled") else (source.get("catalog") or "")})
     return skills
 
 
-def read_skill(name):
+def read_skill(name, file=None):
     slug = slugify(name)
     folder = os.path.join(_skills_dir(), slug)
-    file = os.path.join(folder, "SKILL.md")
-    if not os.path.isfile(file):
+    skill_file = os.path.join(folder, "SKILL.md")
+    if not os.path.isfile(skill_file):
         raise ValueError("Skill %s not found. Use soma_list_skills." % name)
     if os.path.exists(os.path.join(folder, ".pending")):
         raise ValueError("Skill %s is waiting for the user's approval in the Soma panel." % slug)
-    with open(file, "r", encoding="utf-8", errors="replace") as handle:
+    if file:
+        target = os.path.realpath(os.path.join(folder, str(file).replace("\\", "/").lstrip("/")))
+        if os.path.commonpath([target, os.path.realpath(folder)]) != os.path.realpath(folder) or not os.path.isfile(target):
+            raise ValueError("%s is not a file of skill %s. Use the paths listed by soma_read_skill." % (file, slug))
+        with open(target, "rb") as handle:
+            data = handle.read(300_001)
+        if b"\0" in data[:4096]:
+            raise ValueError("%s is a binary file." % file)
+        text = data[:300_000].decode("utf-8", "replace")
+        return {"name": slug, "file": os.path.relpath(target, folder).replace("\\", "/"), "text": text, "truncated": len(data) > 300_000}
+    with open(skill_file, "r", encoding="utf-8", errors="replace") as handle:
         text = handle.read()
     others = []
     for path, _dirs, files in os.walk(folder):
         for f in files:
-            if f not in ("SKILL.md", ".disabled", ".pending"):
-                others.append(os.path.relpath(os.path.join(path, f), folder))
-    return {"name": slug, "folder": folder, "skill": text, "files": others[:100]}
+            if f not in FLAGS:
+                others.append(os.path.relpath(os.path.join(path, f), folder).replace("\\", "/"))
+    # Instructions and references first: they are what the agent reads next.
+    others.sort(key=lambda p: (not p.lower().endswith((".md", ".txt")), p.count("/"), p))
+    return {"name": slug, "folder": folder, "skill": text, "files": others[:300], "total_files": len(others),
+            "note": "Read any of these files with soma_read_skill and the file argument (path relative to the skill)."}
 
 
 def write_skill(name, description, instructions, pending=False):
@@ -193,6 +295,83 @@ def install_skill_from_url(url):
     return {"name": slug, "state": "pending", "note": "Downloaded skills need the user's approval in the Soma panel before use."}
 
 
+# ---------------------------------------------------------------- catalog
+def load_catalog():
+    return _read_json(os.path.join(BUNDLED_DIR, "catalog.json"), {}).get("entries", [])
+
+
+def _entry_slugs(entry):
+    return [entry["name"] if (p in (".", "") or entry.get("template")) else slugify(p.rstrip("/").split("/")[-1]) for p in entry["paths"]]
+
+
+def skill_catalog():
+    root = _skills_dir()
+    items = []
+    for entry in load_catalog():
+        slugs = _entry_slugs(entry)
+        installed = all(os.path.isfile(os.path.join(root, slug, "SKILL.md")) for slug in slugs)
+        items.append({"name": entry["name"], "title": entry.get("title") or entry["name"], "summary": entry.get("summary", ["", ""]),
+                      "license": entry.get("license", ""), "hosts": entry.get("hosts") or [], "skills": slugs, "installed": installed,
+                      "source": "https://github.com/%s" % entry["repo"]})
+    return items
+
+
+def _wanted(path):
+    name = path.rsplit("/", 1)[-1]
+    if any(part.startswith(".git") for part in path.split("/")):
+        return False
+    return os.path.splitext(name)[1].lower() in TEXT_EXTENSIONS or name.upper().startswith(("LICENSE", "NOTICE", "COPYING", "README"))
+
+
+def install_from_catalog(name):
+    """Downloads a catalog entry from GitHub at its pinned commit: one skill folder per path, ready to use
+    (the catalog is reviewed for Soma, so it does not wait for approval)."""
+    entry = next((e for e in load_catalog() if e["name"] == slugify(name)), None)
+    if not entry:
+        raise ValueError("%s is not in the Soma skill catalog. Use soma_skill_catalog to see the names." % name)
+    repo, ref = entry["repo"], entry["ref"]
+    tree = json.loads(_get("https://api.github.com/repos/%s/git/trees/%s?recursive=1" % (repo, ref)).decode("utf-8"))
+    blobs = [item for item in tree.get("tree", []) if item.get("type") == "blob"]
+    root = _skills_dir()
+    installed, total, skipped = [], 0, 0
+    for path, slug in zip(entry["paths"], _entry_slugs(entry)):
+        prefix = "" if path in (".", "") else path.rstrip("/") + "/"
+        files = [b for b in blobs if b["path"].startswith(prefix)]
+        keep = [b for b in files if _wanted(b["path"]) and b.get("size", 0) <= MAX_CATALOG_FILE]
+        skipped += len(files) - len(keep)
+        work = os.path.join(root, "." + slug + ".download")
+        shutil.rmtree(work, ignore_errors=True)
+
+        def fetch(blob):
+            relative = blob["path"][len(prefix):]
+            destination = os.path.join(work, *relative.split("/"))
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            url = "https://raw.githubusercontent.com/%s/%s/%s" % (repo, ref, urllib.parse.quote(blob["path"]))
+            with open(destination, "wb") as handle:
+                handle.write(_get(url))
+
+        try:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(fetch, keep))
+            template = entry.get("template")
+            if template:
+                shutil.copyfile(os.path.join(BUNDLED_DIR, "_templates", template, "SKILL.md"), os.path.join(work, "SKILL.md"))
+            if not os.path.isfile(os.path.join(work, "SKILL.md")):
+                raise ValueError("No SKILL.md in %s/%s." % (repo, path))
+            target = os.path.join(root, slug)
+            disabled = os.path.exists(os.path.join(target, ".disabled"))
+            shutil.rmtree(target, ignore_errors=True)
+            os.replace(work, target)
+            _write_json(os.path.join(target, SOURCE_FILE), {"catalog": entry["name"], "repo": repo, "ref": ref, "hosts": entry.get("hosts") or []})
+            _mark(target, "disabled" if disabled else "enabled")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        installed.append(slug)
+        total += len(keep)
+    return {"catalog": entry["name"], "installed": installed, "files": total, "skipped_media_files": skipped, "state": "enabled",
+            "note": "Ready now in every Soma program. Read the skill with soma_read_skill before following it."}
+
+
 # -------------------------------------------------------------- connectors
 def load_connectors():
     try:
@@ -264,16 +443,25 @@ def approve(kind, name, accept):
 
 
 # ------------------------------------------------------------ agent side
-def instructions():
-    skills = [s for s in list_skills() if s["state"] == "enabled"]
+def _for_host(hosts, host):
+    return not host or not hosts or host in hosts
+
+
+def instructions(host=None):
+    skills = [s for s in list_skills() if s["state"] == "enabled" and _for_host(s["hosts"], host)]
     connectors = active_connectors()
     lines = ["Skills and connectors: you can extend yourself. soma_create_skill saves reusable know-how the user asks you to remember (a workflow, a style guide); "
-             "soma_install_skill downloads a SKILL.md or a GitHub skill folder; soma_add_connector registers an MCP server (stdio command or HTTP URL). "
-             "Downloaded skills and new connectors only work after the user approves them in the Soma panel, so tell the user to approve them; connectors become available from the next message.",
+             "soma_install_skill downloads a SKILL.md or a GitHub skill folder, or installs a skill from the Soma catalog by name; soma_add_connector registers an MCP server (stdio command or HTTP URL). "
+             "Skills downloaded from a URL and new connectors only work after the user approves them in the Soma panel, so tell the user to approve them; catalog skills are ready at once; connectors become available from the next message. "
+             "Skills can have reference files: soma_read_skill lists them and reads one with the file argument.",
              UPDATE_INSTRUCTIONS]
     if skills:
         lines.append("Available skills (call soma_read_skill before using one whose description matches the request): " +
                      "; ".join("%s — %s" % (s["name"], s["description"] or s["title"]) for s in skills) + ".")
+    missing = [e for e in skill_catalog() if not e["installed"] and _for_host(e["hosts"], host)]
+    if missing:
+        lines.append("Soma skill catalog, not installed yet (when a request would clearly benefit from one, tell the user and install it with soma_install_skill {catalog: name}): " +
+                     "; ".join("%s — %s" % (e["name"], e["summary"][0]) for e in missing) + ".")
     if connectors:
         lines.append("Connected MCP servers you can use alongside the program's tools: " + ", ".join(
             "%s%s" % (n, (" (" + c["description"] + ")") if c.get("description") else "") for n, c in connectors.items()) + ".")
@@ -282,11 +470,14 @@ def instructions():
 
 TOOLS = [
     {"name": "soma_list_skills", "description": "List the Soma skills (reusable instructions) with their state.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
-    {"name": "soma_read_skill", "description": "Read a skill's SKILL.md (and list its extra files) before following it.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": False}},
+    {"name": "soma_read_skill", "description": "Read a skill's SKILL.md and list its other files before following it; with file, read one of those files (a reference, an example, a script).",
+     "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "file": {"type": "string", "description": "Path relative to the skill folder, as listed."}}, "required": ["name"], "additionalProperties": False}},
     {"name": "soma_create_skill", "description": "Create or update a skill from instructions you write (what to do, steps, preferences). Ready immediately, in every Soma program.",
      "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "description": {"type": "string", "description": "When to use it, one sentence."}, "instructions": {"type": "string", "description": "Markdown instructions."}}, "required": ["name", "description", "instructions"], "additionalProperties": False}},
-    {"name": "soma_install_skill", "description": "Download a skill from a URL: a SKILL.md file or a GitHub folder (github.com/<owner>/<repo>/tree/<branch>/<path>). Waits for the user's approval.",
-     "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"], "additionalProperties": False}},
+    {"name": "soma_install_skill", "description": "Install a skill: catalog = a name from soma_skill_catalog (ready at once), or url = a SKILL.md file or a GitHub folder (github.com/<owner>/<repo>/tree/<branch>/<path>), which waits for the user's approval.",
+     "inputSchema": {"type": "object", "properties": {"catalog": {"type": "string"}, "url": {"type": "string"}}, "additionalProperties": False}},
+    {"name": "soma_skill_catalog", "description": "List the recommended skills of the Soma catalog (motion design, Remotion, Blender…) and whether each is installed.",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "soma_delete_skill", "description": "Delete a skill.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": False}},
     {"name": "soma_list_connectors", "description": "List the MCP connectors and their state (enabled, pending approval, disabled).", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "soma_add_connector", "description": "Register an MCP server as a connector: either command + args (+ env) for a stdio server, or url (+ headers) for an HTTP server. The user must approve it in the Soma panel; it is usable from the next message.",
@@ -344,11 +535,18 @@ def call(name, args):
         if name == "soma_list_skills":
             data = {"skills": list_skills()}
         elif name == "soma_read_skill":
-            data = read_skill(args.get("name"))
+            data = read_skill(args.get("name"), args.get("file"))
         elif name == "soma_create_skill":
             data = write_skill(args.get("name"), args.get("description"), args.get("instructions"))
         elif name == "soma_install_skill":
-            data = install_skill_from_url(str(args.get("url") or ""))
+            if args.get("catalog"):
+                data = install_from_catalog(args["catalog"])
+            elif args.get("url"):
+                data = install_skill_from_url(str(args["url"]))
+            else:
+                raise ValueError("Give catalog (a name from soma_skill_catalog) or url.")
+        elif name == "soma_skill_catalog":
+            data = {"catalog": skill_catalog()}
         elif name == "soma_delete_skill":
             data = delete_skill(args.get("name"))
         elif name == "soma_list_connectors":

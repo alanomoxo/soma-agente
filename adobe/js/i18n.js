@@ -200,6 +200,8 @@
     "No skills yet. Try: “create a skill with my naming conventions”.": "Nenhuma skill ainda. Tente: “crie uma skill com minhas convenções de nomes”.",
     "No connectors yet.": "Nenhum conector ainda.",
     "Approve": "Aprovar",
+    "Recommended skills": "Skills recomendadas",
+    "Skills by other authors for motion design, video, sound and 3D, picked for Soma. Install downloads them from GitHub at a reviewed version; you can also ask the agent, for example “install the Blender skills”.": "Skills de outros autores para motion design, vídeo, som e 3D, escolhidas para o Soma. Instalar baixa do GitHub numa versão revisada; você também pode pedir ao agente, por exemplo “instale as skills de Blender”.",
     "Reject": "Recusar",
     "Turn off": "Desligar",
     "Turn on": "Ligar",

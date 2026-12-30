@@ -26,7 +26,8 @@ INSTRUCTIONS = (
     "Each program's tools include an inspection tool, a preview tool that returns an image, and a scripting "
     "fallback; inspect before editing and check previews before declaring success. "
     "The soma_* tools manage skills (reusable instructions, shared by every program) and connectors (other MCP servers): "
-    "read a matching skill with soma_read_skill before working, and use soma_create_skill / soma_install_skill / soma_add_connector when the user asks."
+    "read a matching skill with soma_read_skill before working (its reference files too, with the file argument), soma_skill_catalog lists "
+    "recommended skills to install by name, and use soma_create_skill / soma_install_skill / soma_add_connector when the user asks."
 )
 
 

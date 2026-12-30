@@ -1,5 +1,10 @@
 # Changelog
 
+## Próxima versão
+- Skills de motion design: o Soma já vem com um roteiro de produção (Recrie → Estilize → Anime → Sonorize → Publique) e skills para FFmpeg, Manim, Librosa, WhisperX, Openverse, React Postprocessing, three.quarks e Tweakpane, escritas para usar dentro do After Effects, Blender, Cinema 4D, Figma e Cavalry.
+- Skills recomendadas: Reanimate, Remotion Skills, Motion Design (LottieFiles), Motionmaxxing, Cinetic, MG Styles 15, Huashu Art Motion, Blender Skills, Anidoodle e EffectCraft, instaladas com um clique na aba Skills do painel Adobe ou pedindo ao agente. Elas baixam do GitHub numa versão fixa e revisada e ficam prontas na hora; as do Blender só aparecem no Blender.
+- O agente lê os arquivos de referência das skills (não só o SKILL.md), então skills grandes funcionam inteiras.
+
 ## 1.7.11
 - Remover anexos: cada anexo tem seu próprio × para tirar só ele da mensagem, no Blender, no Cinema 4D, no Figma e no Cavalry (o painel Adobe já tinha).
 

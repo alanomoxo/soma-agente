@@ -188,7 +188,15 @@
     try { referenceStore.load(); } catch (error) { referenceStore.items = []; }
   }
   // Skills and connectors, shared with every other Soma program.
-  var extensions = node.fs && window.SomaExtensions ? new window.SomaExtensions.Extensions(node, window.AEPlatform.dataDirectory(node)) : null;
+  // Soma's own skills and the catalog ship in skills/ (packaged) or come from python/soma_core/skills (source checkout).
+  function bundledSkillsDirectory() {
+    var base = extensionPath();
+    if (!base || !node.fs) { return ""; }
+    var candidates = [node.path.join(base, "skills"), node.path.join(base, "..", "python", "soma_core", "skills")];
+    return candidates.filter(function (dir) { return node.fs.existsSync(node.path.join(dir, "catalog.json")); })[0] || "";
+  }
+  var extensions = node.fs && window.SomaExtensions ? new window.SomaExtensions.Extensions(node, window.AEPlatform.dataDirectory(node), bundledSkillsDirectory()) : null;
+  var catalogBusy = {};
 
   function isUndoOrRedoShortcut(event) {
     var key = String(event.key || "").toLowerCase();
@@ -584,7 +592,7 @@
 
   // Everything the agent is told, including the current skills and connectors.
   function fullInstructions() {
-    return agentInstructions + (extensions ? extensions.instructions() : "") + persistentInstructionBlock();
+    return agentInstructions + (extensions ? extensions.instructions(HOST.id) : "") + persistentInstructionBlock();
   }
 
   // Calls from another agent through the Soma Hub (Antigravity) run outside a
@@ -3032,6 +3040,28 @@
         [{ label: skill.state === "enabled" ? "Turn off" : "Turn on", action: function () { extensions.setSkillState(skill.name, skill.state === "enabled" ? "disabled" : "enabled"); } }];
       buttons.push({ label: "Delete", action: function () { extensions.deleteSkill(skill.name); } });
       skillList.appendChild(extRow(skill.title, skill.description, skill.state === "enabled" ? "" : skill.state, buttons));
+    });
+    var catalogList = document.getElementById("catalogList");
+    catalogList.innerHTML = "";
+    var pt = window.SomaI18n && window.SomaI18n.lang === "pt";
+    extensions.skillCatalog().forEach(function (entry) {
+      var where = entry.hosts.length ? " · " + L("only in ", "só no ") + entry.hosts.map(function (h) { return h.charAt(0).toUpperCase() + h.slice(1); }).join(", ") : "";
+      var detail = (pt ? entry.summary[1] : entry.summary[0]) + where + (entry.license ? " · " + entry.license : "");
+      var busy = catalogBusy[entry.name];
+      var buttons = [];
+      if (busy) { buttons.push({ label: L("Installing…", "Instalando…"), action: function () {} }); }
+      else {
+        buttons.push({ label: entry.installed ? L("Reinstall", "Reinstalar") : L("Install", "Instalar"), primary: !entry.installed, action: function () {
+          catalogBusy[entry.name] = true;
+          document.getElementById("extStatus").textContent = L("Downloading “" + entry.title + "” from GitHub…", "Baixando “" + entry.title + "” do GitHub…");
+          extensions.installFromCatalog(entry.name).then(function (result) {
+            document.getElementById("extStatus").textContent = L("Installed “" + entry.title + "”: " + result.installed.length + " skill(s), " + result.files + " files.", "“" + entry.title + "” instalada: " + result.installed.length + " skill(s), " + result.files + " arquivos.");
+          }, function (error) {
+            document.getElementById("extStatus").textContent = L("Could not install “" + entry.title + "”: ", "Não deu para instalar “" + entry.title + "”: ") + error.message;
+          }).then(function () { delete catalogBusy[entry.name]; renderExtensions(); });
+        } });
+      }
+      catalogList.appendChild(extRow(entry.title, detail, entry.installed ? L("installed", "instalada") : "", buttons));
     });
     connectorList.innerHTML = "";
     var connectors = extensions.loadConnectors();
